@@ -265,11 +265,10 @@ public final class StreamAssembler {
         if (tools) responseClosed = true;
         if (holding) {
             holding = false;
-            java.util.List<String> names = new java.util.ArrayList<>();
-            for (ToolCall c : calls) names.add(c.name);
             // No tool called: plain chat the pipeline says whole, as before streaming.
             // Only a complete reply: a broken stream may not have sent every tool yet.
-            if (done && !names.isEmpty() && sink.acceptsAll(names)) {
+            java.util.List<String> names = done && !calls.isEmpty() ? releasableTools() : null;
+            if (names != null && sink.acceptsAll(names)) {
                 streaming = true;
                 for (int i = 0; i < held.length(); i++) responseChar(held.charAt(i));
             }
@@ -325,6 +324,27 @@ public final class StreamAssembler {
         ToolCall c = new ToolCall(index);
         calls.add(c);
         return c;
+    }
+
+    /**
+     * The tools held speech would speak for, read exactly as the pipeline will
+     * read them ({@link ToolCallParser}); null when any call would be rejected
+     * (unknown tool, bad arguments), so that reply is left to the pipeline, which
+     * says it didn't quite catch that instead of speaking for it.
+     */
+    private java.util.List<String> releasableTools() {
+        ActionSchema.Wire w = switch (wire) {
+            case OPENAI_SSE -> ActionSchema.Wire.OPENAI;
+            case ANTHROPIC_SSE -> ActionSchema.Wire.ANTHROPIC;
+            case GEMINI_SSE -> ActionSchema.Wire.GEMINI;
+            case OLLAMA_NDJSON -> null;
+        };
+        if (w == null) return null;
+        ToolCallParser.Result r = ToolCallParser.parse(w, assembledBody(), Integer.MAX_VALUE);
+        if (!r.rejected().isEmpty() || r.actions().isEmpty()) return null;
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (org.json.JSONObject a : r.actions()) names.add(a.getString("action"));
+        return names;
     }
 
     /** Whether the reply carried anything: text or at least one tool call. */

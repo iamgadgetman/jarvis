@@ -147,6 +147,31 @@ class StreamAssemblerToolModeTest {
         assertTrue(rec.said.isEmpty(), rec.said.toString());
     }
 
+    @Test
+    @DisplayName("held speech with an unknown tool name is not released early: the pipeline says it misheard")
+    void heldSpeech_unknownTool_notReleased() {
+        Rec rec = new Rec(false, "follow", "launch_nukes"); // the sink would even accept the bogus name
+        StreamAssembler a = asm(StreamAssembler.Wire.OPENAI_SSE, rec);
+        a.line(openAiDelta(new JSONObject().put("content", "Following, sir. Nukes away. ")));
+        a.line(openAiDelta(toolDelta(0, "follow", "{}")));
+        a.line(openAiDelta(toolDelta(1, "launch_nukes", "{}")));
+        a.line("data: [DONE]");
+        a.finish();
+        assertTrue(rec.said.isEmpty(), rec.said.toString());
+    }
+
+    @Test
+    @DisplayName("held speech with schema-invalid arguments is not released early either")
+    void heldSpeech_badArgs_notReleased() {
+        Rec rec = new Rec(false, "give_item");
+        StreamAssembler a = asm(StreamAssembler.Wire.OPENAI_SSE, rec);
+        a.line(openAiDelta(new JSONObject().put("content", "Bread, sir. ")));
+        a.line(openAiDelta(toolDelta(0, "give_item", "{\"item\":\"minecraft:bread\",\"amount\":\"lots\"}")));
+        a.line("data: [DONE]");
+        a.finish();
+        assertTrue(rec.said.isEmpty(), rec.said.toString());
+    }
+
     // ---- OpenAI ----
 
     private static String openAiDelta(JSONObject delta) {

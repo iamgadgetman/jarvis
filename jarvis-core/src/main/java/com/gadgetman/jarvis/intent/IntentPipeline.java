@@ -579,6 +579,9 @@ public class IntentPipeline {
                 for (JSONObject next : followUps) {
                     String type = next.optString("action", "");
                     JSONObject nextParams = next.optJSONObject("parameters");
+                    // Skipped actions are skipped before the [Confirm] slot is claimed, so
+                    // only an action that will really be queued takes it.
+                    if (skipFollowUp(type, nextParams, message)) continue;
                     if (needsConfirmation(player, type, nextParams)) {
                         if (confirmTaken) {
                             sink.feedback(player, Colors.YELLOW + oneAtATime(type));
@@ -699,10 +702,15 @@ public class IntentPipeline {
         return executor != null && executor.handles(actionType) && !ActionPermissions.allowed(player, actionType);
     }
 
-    /** An admin action this player may run that waits for [Confirm]. */
+    /**
+     * An admin action executeAction will queue for [Confirm]: dangerous, allowed by
+     * the player's permissions, and not declined by reduced mode.
+     */
     private boolean needsConfirmation(Owner player, String actionType, JSONObject parameters) {
         if (actionType == null || actionType.isBlank() || jarvisSummon(actionType, parameters)) return false;
         ActionExecutor executor = core.actions();
+        if (ai.isReducedMode() && RESTRICTED_IN_REDUCED_MODE.contains(actionType)
+                && !platform.config().getBoolean("ai.reduced-mode.allow-risky-actions", false)) return false;
         return executor != null && executor.handles(actionType)
                 && executor.dangerousActions().contains(actionType)
                 && ActionPermissions.allowed(player, actionType);
@@ -723,19 +731,25 @@ public class IntentPipeline {
      */
     private void executeFollowUp(Owner player, String actionType, JSONObject parameters,
                                  String message, Source source, Responder sink) {
-        if (actionType == null || actionType.isBlank()) return;
+        if (skipFollowUp(actionType, parameters, message)) return;
+        executeAction(player, actionType, parameters, "", message, source, sink, true, true);
+    }
+
+    /** True (and logged) when a follow-up action is not run at all: empty, unasked, or a blank announcement. */
+    private boolean skipFollowUp(String actionType, JSONObject parameters, String message) {
+        if (actionType == null || actionType.isBlank()) return true;
         boolean unasked = jarvisSummon(actionType, parameters)
                 ? unaskedJarvisSummon(actionType, parameters, message)
                 : unaskedAction(actionType, message);
         if (unasked) {
             platform.log().fine("Skipping unasked follow-up action " + actionType);
-            return;
+            return true;
         }
         if (PUBLIC_ACTIONS.contains(actionType) && blankMessage(parameters)) {
             platform.log().warn("Model picked " + actionType + " with no message; skipped.");
-            return;
+            return true;
         }
-        executeAction(player, actionType, parameters, "", message, source, sink, true, true);
+        return false;
     }
 
     // Package-private for tests.

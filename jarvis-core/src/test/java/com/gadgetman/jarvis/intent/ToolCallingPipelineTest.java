@@ -200,6 +200,30 @@ class ToolCallingPipelineTest {
     }
 
     @Test
+    @DisplayName("a skipped confirm-gated follow-up doesn't use up the [Confirm] slot: a later one is queued")
+    void skippedDangerousFollowUp_doesNotTakeSlot() throws IOException {
+        f = withOpenAi(reply("Very good, sir.",
+                call("dance", new JSONObject()),
+                // unasked announcement (nothing in the request asks to announce): skipped
+                call("broadcast", new JSONObject().put("message", "Day is here")),
+                call("console_command", new JSONObject().put("command", "time set day"))), "");
+        f.actions.alsoHandles.add("broadcast");
+        f.actions.alsoDangerous.add("broadcast");
+        f.actions.alsoHandles.add("console_command");
+        f.actions.alsoDangerous.add("console_command");
+        FakeOwner p = f.summoned("alice");
+        p.permissions.add("jarvis.admin");
+
+        f.core.intents().submit(p, "dance and make it day with a command", IntentPipeline.Source.CONSOLE);
+
+        assertEquals("console_command", f.core.confirmations().getPendingAction(p.id()), p.messages.toString());
+        assertEquals("time set day", f.core.confirmations().getPendingParameters(p.id()).getString("command"));
+        assertEquals(1, p.messages.stream().filter(m -> m.contains("[Confirm]")).count(), p.messages.toString());
+        assertTrue(jarvisLines(p).stream().noneMatch(l -> l.contains("One thing at a time")), p.messages.toString());
+        assertTrue(f.actions.executed.isEmpty());
+    }
+
+    @Test
     @DisplayName("a Jarvis Cloud (gc_) key on the claude provider sends no tools: the Worker would strip them")
     void jarvisCloud_noTools() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
