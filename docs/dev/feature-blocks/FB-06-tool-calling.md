@@ -134,13 +134,26 @@ through correct and several actions can ride one reply. Ollama keeps the text fo
 
 ## Results
 
-Not yet run on a server. Owner fills this in; do not mark `tested` until then.
+First live run 2026-12-13 on GadgetCraft (build 6c22eb7), driven headless as an admin bot
+account. Claude steps used a direct Anthropic key, endpoint blank and `ai.routing.light: [claude,
+ollama]` for the run only; the config was restored afterwards. Owner still to confirm; do not mark
+`tested` until then.
 
 | Step | Result |
 |---|---|
-| 1 Claude: weather + bread in one reply | |
-| 2 OpenAI and Gemini: repeat step 1 | |
-| 3 Ollama: text path, no tool usage in console | |
-| 4 Reduced mode: `run /op me` refused | |
-| 5 `how are you?` → plain speech, no tool call | |
-| 6 Jarvis Cloud: repeat step 1 (expect text path: see As built) | |
+| 1 Claude: weather + bread in one reply | **pass**: `AI tools [claude] 2 call(s) [set_weather, give_item]`, both ran in order. No spoken line, only the action results. `in=6110 out=92`: prompt not smaller (as expected, tools count as input) |
+| 2 OpenAI and Gemini: repeat step 1 | not run: no keys on the server |
+| 3 Ollama: text path, no tool usage in console | **pass**: weather cleared via text JSON, no `AI tools` line, one action only |
+| 4 Reduced mode: `run /op me` refused | not run: needs an Ollama-only config (unchanged code path) |
+| 5 `how are you?` → plain speech, no tool call | **pass**: plain reply, `AI tools [claude] 0 call(s)` |
+| 6 Jarvis Cloud: repeat step 1 (expect text path: see As built) | not run: default routing sends chat to Ollama first; covered by `jarvisCloud_noTools` |
+| 7 Non-admin: follow + 5 diamonds → no model speech, refusal shown | not run: the bot account is an admin |
+| 8 Admin: two console commands → one [Confirm] | partial: Claude batched both into one `console_commands` call, one [Confirm] listing both (left to expire). The "one thing at a time" line wasn't reached |
+
+Found on the way (not FB-06 bugs; follow-ups):
+- A provider in cooldown is skipped with a FINE log only, so a request silently falls through to
+  Ollama. `/jarvis reload` does not clear the cooldown. A visible "served by …" or "skipping …" line
+  would have saved an hour here.
+- Ollama replies never set usage, so `ai.log-usage` prints nothing for them.
+- On the text path a small model sent "rain" as a `potion_effect` (the "give me speed" example), giving
+  `Unknown effect: RAIN`.
