@@ -52,6 +52,20 @@ ai:
     min-interval-ms: 400   # Floor between chat lines so fast models don't spam
     providers: [openai, claude, gemini, grok, ollama]   # Remove one to keep it buffered
 
+  # ---- Tool calling (FB-06) ----
+  # On these providers Jarvis's actions are sent as typed tool definitions and
+  # read back from the provider's structured tool-call field, instead of a text
+  # list in the prompt and JSON parsed out of the reply. Parameters arrive with
+  # the right types, and several actions can ride one reply ("clear the weather
+  # and give me a bread"). Ollama always keeps the text-JSON format (small local
+  # models need it), and so does Jarvis Cloud for now (the service does not
+  # forward tools yet). A tool call Jarvis can't use (unknown name, bad
+  # arguments) is skipped and he says he didn't quite catch that.
+  tools:
+    enabled: true
+    providers: [openai, claude, gemini]   # Add grok to try it (OpenAI-compatible); remove one to keep it on text JSON
+    max-actions-per-reply: 3              # Further actions in the same reply are dropped (logged at debug level)
+
   # Provider priority for auto mode (tried top-to-bottom)
   # Providers without API keys (except ollama) are skipped.
   #

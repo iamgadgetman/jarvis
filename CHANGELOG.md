@@ -1,5 +1,14 @@
 # Jarvis Changelog
 
+## v0.18.1 (unreleased)
+
+### Changed
+
+- **Actions arrive as tool calls.** On OpenAI, Claude and Gemini, Jarvis's
+  actions are declared as typed tools and read back structurally, so parameters
+  come through correct and several actions can ride one reply. Ollama keeps the
+  text format. `ai.tools` in config.
+
 ## v0.18.0 (2026-11-15) — Jarvis settles in
 
 ### Security

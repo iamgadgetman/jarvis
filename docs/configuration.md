@@ -37,6 +37,10 @@ ai:
     enabled: true
     min-interval-ms: 400    # floor between chat lines
     providers: [openai, claude, gemini, grok, ollama]
+  tools:                    # actions sent as typed tool definitions (0.18.1)
+    enabled: true
+    providers: [openai, claude, gemini]   # add grok to try it; ollama and Jarvis Cloud stay on text JSON
+    max-actions-per-reply: 3              # several actions can ride one reply; extras are dropped
 
 build:
   guardrails:               # checked on every AI build before anything is placed (0.18.0)
