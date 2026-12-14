@@ -284,7 +284,7 @@ public class JarvisActionExecutor implements ActionExecutor {
         double z = p.optDouble("z", loc.getZ());
         String worldName = p.optString("world", requester.getWorld().getName());
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(),
-                "execute in " + worldName + " run summon " + entity + " " + x + " " + y + " " + z);
+                "execute in " + dimensionKey(worldName) + " run summon " + entity + " " + x + " " + y + " " + z);
         return "Summoned " + entity + " near " + requester.getName() + ".";
     }
 
@@ -353,6 +353,31 @@ public class JarvisActionExecutor implements ActionExecutor {
         return "Executed " + count + " command" + (count == 1 ? "" : "s") + ".";
     }
 
+    /**
+     * Turns a world name into the dimension id that /execute expects. Bukkit names worlds after
+     * their folder ("world", "world_nether"), but /execute in wants "minecraft:overworld". A name
+     * that already has a namespace is passed through; an unknown name is returned unchanged so the
+     * command fails with Minecraft's own message.
+     */
+    private static String dimensionKey(String worldName) {
+        if (worldName.contains(":")) return worldName;
+        World w = Bukkit.getWorld(worldName);
+        return w != null ? w.getKey().toString() : worldName;
+    }
+
+    /**
+     * "execute in <dimension>", positioned at the requester when they are in that world, so a
+     * distance=..N selector counts from the player instead of from 0,0,0 (the console's position).
+     */
+    private static String executeIn(String worldName, Player requester) {
+        String cmd = "execute in " + dimensionKey(worldName);
+        if (requester.getWorld().getName().equals(worldName)) {
+            Location l = requester.getLocation();
+            cmd += " positioned " + l.getX() + " " + l.getY() + " " + l.getZ();
+        }
+        return cmd;
+    }
+
     private String executeClearMobs(JSONObject p, Player requester) {
         String type   = p.optString("type", "");
         int radius    = p.optInt("radius", 0);
@@ -371,7 +396,7 @@ public class JarvisActionExecutor implements ActionExecutor {
                     : "@e[type=!player]";
         }
 
-        String cmd = "execute in " + world + " run kill " + selector;
+        String cmd = executeIn(world, requester) + " run kill " + selector;
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
         return "Cleared mobs" + (type.isEmpty() ? "" : " (" + type + ")")
                 + (radius > 0 ? " within " + radius + " blocks" : "") + ".";
@@ -383,7 +408,7 @@ public class JarvisActionExecutor implements ActionExecutor {
         String selector = radius > 0
                 ? "@e[type=item,distance=.." + radius + "]"
                 : "@e[type=item]";
-        String cmd = "execute in " + world + " run kill " + selector;
+        String cmd = executeIn(world, requester) + " run kill " + selector;
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
         return "Cleared ground drops" + (radius > 0 ? " within " + radius + " blocks" : "") + ".";
     }
