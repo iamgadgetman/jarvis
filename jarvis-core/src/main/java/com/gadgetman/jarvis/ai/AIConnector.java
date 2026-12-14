@@ -136,11 +136,13 @@ public class AIConnector {
     /**
      * Provider health tracking for auto-switching
      */
-    private static class ProviderHealth {
+    static class ProviderHealth {
         int consecutiveFailures = 0;
         long lastFailureTime = 0;
         long cooldownUntil = 0;
         String lastError = "";
+        /** Whether this cooldown's first skip has been logged at INFO. */
+        boolean skipLogged = false;
 
         boolean isAvailable() {
             return System.currentTimeMillis() > cooldownUntil;
@@ -153,6 +155,14 @@ public class AIConnector {
             // Exponential backoff: 30s, 60s, 120s, 240s, max 5 min
             long cooldownMs = Math.min(30000L * (1L << Math.min(consecutiveFailures, 4)), 300000);
             cooldownUntil = System.currentTimeMillis() + cooldownMs;
+            skipLogged = false;
+        }
+
+        /** True the first time a request skips this provider in the current cooldown, then false. */
+        boolean firstSkip() {
+            if (skipLogged) return false;
+            skipLogged = true;
+            return true;
         }
 
         void recordSuccess() {
@@ -198,6 +208,10 @@ public class AIConnector {
             log.warn("Missing ai configuration section; using defaults.");
         }
         Config ai = config.section("ai");
+
+        // A reload usually means a key or address changed: give every provider a fresh start
+        // instead of leaving it in a cooldown earned with the old settings.
+        providerHealth.clear();
 
         // Check for auto mode
         String configProvider = ai.getString("provider", "openai").toLowerCase();
@@ -815,10 +829,10 @@ public class AIConnector {
                 "  'set time to night' -> {\"action\":\"set_time\",\"parameters\":{\"value\":\"night\"},\"response\":\"Certainly. Because daylight was apparently too convenient.\"}\n" +
                 "  'give me speed' -> {\"action\":\"potion_effect\",\"parameters\":{\"player\":\"" + playerName + "\",\"effect\":\"speed\",\"duration_seconds\":60,\"amplifier\":1},\"response\":\"Speed applied. Do try not to run off a cliff.\"}\n" +
                 "  'paste the castle schematic' -> {\"action\":\"paste_schematic\",\"parameters\":{\"schematic\":\"castle\"},\"response\":\"Materialising the castle. Stand back unless you enjoy being buried.\"}\n" +
-                "  'kill all creepers' -> {\"action\":\"console_command\",\"parameters\":{\"command\":\"kill @e[type=creeper]\"},\"response\":\"Eliminating the explosive menaces. You're welcome.\"}\n" +
+                "  'kill all creepers' -> {\"action\":\"clear_mobs\",\"parameters\":{\"type\":\"creeper\"},\"response\":\"Eliminating the explosive menaces. You're welcome.\"}\n" +
                 "  'clear all mobs in 50 blocks' -> {\"action\":\"clear_mobs\",\"parameters\":{\"radius\":50},\"response\":\"Sweeping the area. Do try not to repopulate it immediately.\"}\n" +
                 "  'warn players about restart in 10 minutes' -> {\"action\":\"schedule_broadcast\",\"parameters\":{\"message\":\"Server restarting in 10 minutes!\",\"delay_seconds\":0,\"interval_seconds\":120,\"count\":5},\"response\":\"Scheduling the doomsday announcement.\"}\n" +
-                "  'replace all dirt with grass in this area' -> {\"action\":\"console_commands\",\"parameters\":{\"commands\":[\"execute in world run fill ~-20 ~-5 ~-20 ~20 ~5 ~20 grass_block replace dirt\"]},\"response\":\"Upgrading the terrain. One does try to maintain standards.\"}\n" +
+                "  'replace all dirt with grass in this area' -> {\"action\":\"console_commands\",\"parameters\":{\"commands\":[\"execute at " + playerName + " run fill ~-20 ~-5 ~-20 ~20 ~5 ~20 grass_block replace dirt\"]},\"response\":\"Upgrading the terrain. One does try to maintain standards.\"}\n" +
                 "  'can I get some food' -> {\"action\":\"request_item\",\"parameters\":{\"item\":\"minecraft:cooked_beef\",\"amount\":16,\"reason\":\"hungry\"},\"response\":\"Request submitted. Whether the admin is feeling charitable is another matter.\"}\n" +
                 "Output ONLY valid JSON. The requesting player is: " + playerName;
         if (serverFacts != null && !serverFacts.isBlank()) {
@@ -1155,8 +1169,11 @@ public class AIConnector {
         for (String tryProvider : route) {
             ProviderHealth health = providerHealth.computeIfAbsent(tryProvider, k -> new ProviderHealth());
             if (!health.isAvailable()) {
-                log.fine("Skipping " + tryProvider + " (cooldown: "
-                        + health.getCooldownRemaining() / 1000 + "s)");
+                String note = "Skipping " + tryProvider + " for " + health.getCooldownRemaining() / 1000
+                        + "s after a failure (" + health.lastError + "); using the next provider."
+                        + " /jarvis reload clears this.";
+                // Once per cooldown at INFO, so a silent fall-through to the next provider is visible.
+                if (health.firstSkip()) log.info(note); else log.fine(note);
                 continue;
             }
 
@@ -1361,7 +1378,11 @@ public class AIConnector {
             String error = readErrorStream(conn);
             throw new RuntimeException("Ollama error: " + responseCode + " - " + error);
         }
-        if (asm != null) return readStream(conn, asm, readTimeoutMs);
+        if (asm != null) {
+            String text = readStream(conn, asm, readTimeoutMs);
+            lastUsage = asm.usage();
+            return text;
+        }
 
         try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
             StringBuilder response = new StringBuilder();
@@ -1369,6 +1390,7 @@ public class AIConnector {
             while ((line = br.readLine()) != null) response.append(line);
 
             JSONObject json = new JSONObject(response.toString());
+            lastUsage = ollamaUsage(json);
             JSONObject message = json.optJSONObject("message");
             if (message == null) {
                 throw new RuntimeException("No message in Ollama response");
@@ -1381,6 +1403,13 @@ public class AIConnector {
 
             return content.trim();
         }
+    }
+
+    /** Token counts from a finished Ollama reply, for {@code ai.log-usage}; null when it has none. */
+    static String ollamaUsage(JSONObject reply) {
+        if (!reply.has("prompt_eval_count") && !reply.has("eval_count")) return null;
+        return "in=" + (reply.has("prompt_eval_count") ? reply.optInt("prompt_eval_count") : "?")
+                + " out=" + (reply.has("eval_count") ? reply.optInt("eval_count") : "?");
     }
 
     private String sendClaudeRequest(String userContent, String systemContent, ProviderConfig config,
@@ -1648,6 +1677,11 @@ public class AIConnector {
     public String endpointOf(String providerName) {
         ProviderConfig c = providerConfigs.get(providerName);
         return c == null ? "" : c.endpoint;
+    }
+
+    /** Tests: one provider's health record, created if missing. */
+    ProviderHealth health(String providerName) {
+        return providerHealth.computeIfAbsent(providerName, k -> new ProviderHealth());
     }
 
     /** One provider's health in a word or two, whether or not it is enabled. */

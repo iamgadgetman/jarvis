@@ -252,8 +252,9 @@ public final class ActionSchema {
 
         // ---- admin / console ----
         def("console_command", Section.ADMIN,
-                "run ANY Minecraft console command, params: {command: \"the full command string\"}",
-                "Run one Minecraft console command (always asks the player to confirm).",
+                "run ANY Minecraft console command, only when no other action does the job, params: {command: \"the full command string\"}",
+                "Run one Minecraft console command (always asks the player to confirm). Use only when no other "
+                        + "action does the job: clear_mobs, set_weather, give_item and the rest come first.",
                 obj(req(str("command", "The full command string, without a leading slash."))), true);
         def("console_commands", Section.ADMIN,
                 "run MULTIPLE commands in sequence, params: {commands: [\"cmd1\", \"cmd2\", ...]}",
