@@ -1,5 +1,26 @@
 # Jarvis Changelog
 
+## v0.18.1 (2026-12-14) — Jarvis does two things at once
+
+### Changed
+
+- **Actions arrive as tool calls.** On OpenAI, Claude and Gemini, Jarvis's
+  actions are declared as typed tools and read back structurally, so parameters
+  come through correct and several actions can ride one reply. Ollama keeps the
+  text format. `ai.tools` in config.
+
+### Fixed
+
+- **Clearing mobs and drops, and summoning, work on a default world.** These
+  actions sent the world's folder name where Minecraft wants a dimension id and
+  failed with "Unknown dimension". A radius now counts from the player, not 0,0,0.
+- **"Kill all creepers" uses the clear-mobs action on Ollama.** The text prompt's
+  example taught the model to write its own console command, and small models
+  got the selector wrong. Its fill example no longer uses a broken world name.
+- **A provider sitting out a cooldown says so.** The first skip is logged at
+  INFO with the reason, and `/jarvis reload` clears every cooldown.
+- **Ollama replies report token counts** when `ai.log-usage` is on.
+
 ## v0.18.0 (2026-11-15) — Jarvis settles in
 
 ### Security

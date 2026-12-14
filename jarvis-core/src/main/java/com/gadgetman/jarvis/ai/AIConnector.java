@@ -136,11 +136,13 @@ public class AIConnector {
     /**
      * Provider health tracking for auto-switching
      */
-    private static class ProviderHealth {
+    static class ProviderHealth {
         int consecutiveFailures = 0;
         long lastFailureTime = 0;
         long cooldownUntil = 0;
         String lastError = "";
+        /** Whether this cooldown's first skip has been logged at INFO. */
+        boolean skipLogged = false;
 
         boolean isAvailable() {
             return System.currentTimeMillis() > cooldownUntil;
@@ -153,6 +155,14 @@ public class AIConnector {
             // Exponential backoff: 30s, 60s, 120s, 240s, max 5 min
             long cooldownMs = Math.min(30000L * (1L << Math.min(consecutiveFailures, 4)), 300000);
             cooldownUntil = System.currentTimeMillis() + cooldownMs;
+            skipLogged = false;
+        }
+
+        /** True the first time a request skips this provider in the current cooldown, then false. */
+        boolean firstSkip() {
+            if (skipLogged) return false;
+            skipLogged = true;
+            return true;
         }
 
         void recordSuccess() {
@@ -198,6 +208,10 @@ public class AIConnector {
             log.warn("Missing ai configuration section; using defaults.");
         }
         Config ai = config.section("ai");
+
+        // A reload usually means a key or address changed: give every provider a fresh start
+        // instead of leaving it in a cooldown earned with the old settings.
+        providerHealth.clear();
 
         // Check for auto mode
         String configProvider = ai.getString("provider", "openai").toLowerCase();
@@ -776,85 +790,17 @@ public class AIConnector {
         // Literal commands ("follow me", "mine 10 iron") never get here:
         // IntentPipeline answers them with FastPathParser first, unless
         // intent.fast-path.enabled is off, in which case the model decides.
+        // The action list is generated from ActionSchema, the same source as the
+        // tool definitions (FB-06), so the two can't drift. trigger_bundle stays out
+        // of it, as before: the REWARD BUNDLES section in serverFacts (tuned on
+        // small local models, FB-08) already tells the model how to use it. It is
+        // offered as a tool only when that section is there.
+        boolean bundles = serverFacts != null && serverFacts.contains("REWARD BUNDLES");
         String systemPrompt = JARVIS_PERSONALITY + "\n\n" +
                 "TASK: Parse player commands into JSON actions. Maintain your sarcastic butler persona in the response field.\n" +
                 "Output format: {\"action\":\"...\",\"parameters\":{...},\"response\":\"your witty 1-2 sentence response\"}\n\n" +
-                "CONVERSATION:\n" +
-                "  chat - just answer; no action. Use for questions, small talk and opinions.\n" +
-                "         The response field is the answer, seen only by this player.\n" +
-                "  The Context lines are the player's real situation right now (health, time, mobs, Jarvis).\n" +
-                "  Use them when advising; never invent details they don't give.\n" +
-                "  If there is a WARNINGS line, deal with those dangers first in your answer.\n\n" +
-                "NPC ACTIONS (control the physical Jarvis NPC):\n" +
-                "  summon - bring Jarvis to the player\n" +
-                "  dismiss - send Jarvis away\n" +
-                "  return - come back to the player once\n" +
-                "  follow - follow the player continuously, carrying their loot\n" +
-                "  guard - bodyguard mode, params: {stance: passive|defensive|aggressive} (default defensive)\n" +
-                "  watch - night watch: hold current position as a sentry, params: {stance (optional)}\n" +
-                "  attack - weapons free (aggressive guard)\n" +
-                "  stand_down - stop fighting, observe only\n" +
-                "  mine - hunt nearby exposed ores\n" +
-                "  mine_here - dig a full torch-lit branch mine at the current spot: it descends to\n" +
-                "              diamond level and then tunnels SIDEWAYS. Below that depth it has\n" +
-                "              nothing to descend to.\n" +
-                "  tunnel - drive a straight 3x3 passage in the direction he faces, lit as it goes.\n" +
-                "           Use for \"dig a tunnel\", \"tunnel that way\", \"cut me a passage\".\n" +
-                "           params: {length (optional): blocks, default 32,\n" +
-                "                    direction (optional): north|south|east|west -- only the four\n" +
-                "                    cardinals are dug; anything else is rounded onto one}\n" +
-                "  dig_down - sink a vertical shaft straight down from where he stands, ladder-lined\n" +
-                "             and lit. params: {depth (optional): blocks, default 20}\n" +
-                "             Use for \"dig down\", \"dig a shaft\", \"dig down 20 blocks\".\n" +
-                "  deposit - carry collected loot to the player's registered chest\n" +
-                "  set_chest - register the chest the player is looking at for deposits\n" +
-                "  stop - stop current task\n" +
-                "  report - deliver the server status briefing (TPS, players, weather); only when asked for a report or status\n" +
-                "  recover - retrieve the player's death drops from where they died\n" +
-                "  take_home - escort the player back to their saved home point\n" +
-                "  set_home - save the player's current spot as home\n" +
-                "  farm - harvest & replant the field once, params: {crop (optional): wheat|carrots|potatoes|beetroot|nether wart|melon|pumpkin}\n" +
-                "  tend - stay on as a farmhand, harvesting as crops mature, params: {crop (optional)}\n" +
-                "  chop - fell trees and replant saplings, params: {count (optional, default 5)}\n" +
-                "  fish - fish at the nearest water\n" +
-                "  dance - perform the dance\n" +
-                "  patrol - walk the saved patrol circuit as a guard\n" +
-                "  light - place lights on a grid to spawn-proof the area, params: {radius (optional, blocks), type (optional): torch|end_rod|lantern, spacing (optional, blocks)}\n" +
-                "  clearloot - drop all collected items\n" +
-                "  build - build a structure, params: {description: string}\n" +
-                "  undo - take down the last thing Jarvis built or pasted and put back what was there.\n" +
-                "         Use for \"undo that\", \"put it back\", \"wrong place, take it down\".\n" +
-                "  redo - put back up what the last undo took down\n\n" +
-                "WORLD ACTIONS (directly affect the game world):\n" +
-                "  give_item - give items to player, params: {player, item (minecraft:xxx), amount}\n" +
-                "  enchant - enchant held item, params: {player, enchantment, level}\n" +
-                "  potion_effect - apply effect, params: {player, effect, duration_seconds, amplifier}\n" +
-                "  heal - restore health, params: {player}\n" +
-                "  feed - restore hunger, params: {player}\n" +
-                "  set_gamemode - change gamemode, params: {player, mode: survival|creative|adventure|spectator}\n" +
-                "  teleport - move the player; ONLY when asked to be moved (\"take me to\", \"tp me\"), never for \"where is\", params: {player, x, y, z, world (optional)}\n" +
-                "  set_time - set world time, params: {value: day|night|noon|midnight}\n" +
-                "  set_weather - set weather, params: {type: clear|rain|thunder}\n" +
-                "  set_gamerule - change a rule, params: {rule, value}\n" +
-                "  summon - summon a mob/entity, params: {entity: minecraft:xxx, x (optional), y (optional), z (optional)}\n" +
-                "  broadcast - announce to EVERY player; only when asked to announce something, params: {message}\n" +
-                "  server_say - post a [Server] line EVERY player sees; only when asked to, never to answer, params: {message}\n" +
-                "  lp_group_add - add to permission group, params: {player, group}\n" +
-                "  lp_group_remove - remove from permission group, params: {player, group}\n" +
-                "  warp - warp to a location; only when asked to be moved, params: {player, warp}\n" +
-                "  discord_broadcast - send to Discord, params: {message}\n" +
-                "  paste_schematic - paste a saved schematic at player location, params: {schematic}\n\n" +
-                "ADMIN / CONSOLE ACTIONS (always require confirmation):\n" +
-                "  console_command - run ANY Minecraft console command, params: {command: \"the full command string\"}\n" +
-                "  console_commands - run MULTIPLE commands in sequence, params: {commands: [\"cmd1\", \"cmd2\", ...]}\n" +
-                "  clear_mobs - remove mobs from world, params: {type (optional, e.g. creeper), radius (optional, blocks)}\n" +
-                "  clear_drops - remove all ground items, params: {radius (optional)}\n" +
-                "  save_world - save the world, params: {}\n" +
-                "  set_difficulty - change difficulty, params: {difficulty: peaceful|easy|normal|hard}\n" +
-                "  announce_all - title screen message to ALL players; only when asked to, params: {message, subtitle (optional)}\n" +
-                "  schedule_broadcast - scheduled/repeating chat message, params: {message, delay_seconds, interval_seconds (optional), count (optional)}\n\n" +
-                "PLAYER REQUESTS (for non-admin players):\n" +
-                "  request_item - submit an item request to admins, params: {item (minecraft:xxx), amount, reason (optional)}\n\n" +
+                CONTEXT_RULES + "\n" +
+                ActionSchema.legacyText(a -> !a.name().equals("trigger_bundle")) + "\n" +
                 "EXAMPLES:\n" +
                 "  'come here' -> {\"action\":\"summon\",\"response\":\"At your service. Again.\"}\n" +
                 "  'start mining' -> {\"action\":\"mine\",\"response\":\"Manual labour. How delightfully medieval.\"}\n" +
@@ -883,10 +829,10 @@ public class AIConnector {
                 "  'set time to night' -> {\"action\":\"set_time\",\"parameters\":{\"value\":\"night\"},\"response\":\"Certainly. Because daylight was apparently too convenient.\"}\n" +
                 "  'give me speed' -> {\"action\":\"potion_effect\",\"parameters\":{\"player\":\"" + playerName + "\",\"effect\":\"speed\",\"duration_seconds\":60,\"amplifier\":1},\"response\":\"Speed applied. Do try not to run off a cliff.\"}\n" +
                 "  'paste the castle schematic' -> {\"action\":\"paste_schematic\",\"parameters\":{\"schematic\":\"castle\"},\"response\":\"Materialising the castle. Stand back unless you enjoy being buried.\"}\n" +
-                "  'kill all creepers' -> {\"action\":\"console_command\",\"parameters\":{\"command\":\"kill @e[type=creeper]\"},\"response\":\"Eliminating the explosive menaces. You're welcome.\"}\n" +
+                "  'kill all creepers' -> {\"action\":\"clear_mobs\",\"parameters\":{\"type\":\"creeper\"},\"response\":\"Eliminating the explosive menaces. You're welcome.\"}\n" +
                 "  'clear all mobs in 50 blocks' -> {\"action\":\"clear_mobs\",\"parameters\":{\"radius\":50},\"response\":\"Sweeping the area. Do try not to repopulate it immediately.\"}\n" +
                 "  'warn players about restart in 10 minutes' -> {\"action\":\"schedule_broadcast\",\"parameters\":{\"message\":\"Server restarting in 10 minutes!\",\"delay_seconds\":0,\"interval_seconds\":120,\"count\":5},\"response\":\"Scheduling the doomsday announcement.\"}\n" +
-                "  'replace all dirt with grass in this area' -> {\"action\":\"console_commands\",\"parameters\":{\"commands\":[\"execute in world run fill ~-20 ~-5 ~-20 ~20 ~5 ~20 grass_block replace dirt\"]},\"response\":\"Upgrading the terrain. One does try to maintain standards.\"}\n" +
+                "  'replace all dirt with grass in this area' -> {\"action\":\"console_commands\",\"parameters\":{\"commands\":[\"execute at " + playerName + " run fill ~-20 ~-5 ~-20 ~20 ~5 ~20 grass_block replace dirt\"]},\"response\":\"Upgrading the terrain. One does try to maintain standards.\"}\n" +
                 "  'can I get some food' -> {\"action\":\"request_item\",\"parameters\":{\"item\":\"minecraft:cooked_beef\",\"amount\":16,\"reason\":\"hungry\"},\"response\":\"Request submitted. Whether the admin is feeling charitable is another matter.\"}\n" +
                 "Output ONLY valid JSON. The requesting player is: " + playerName;
         if (serverFacts != null && !serverFacts.isBlank()) {
@@ -894,7 +840,122 @@ public class AIConnector {
         }
 
         String userPrompt = String.format("Player %s says: \"%s\".\nContext:\n%s", playerName, message, context);
-        return sendTiered(Tier.LIGHT, userPrompt, systemPrompt, true, DEFAULT_MAX_TOKENS, stream);
+        Tooling tooling = new Tooling(toolSystemPrompt(playerName, serverFacts), bundles);
+        return sendTiered(Tier.LIGHT, userPrompt, systemPrompt, true, DEFAULT_MAX_TOKENS, stream, tooling);
+    }
+
+    /** How the Context lines are to be used; in both the JSON and the tool prompt. */
+    private static final String CONTEXT_RULES =
+            "CONTEXT:\n" +
+            "  The Context lines are the player's real situation right now (health, time, mobs, Jarvis).\n" +
+            "  Use them when advising; never invent details they don't give.\n" +
+            "  If there is a WARNINGS line, deal with those dangers first in your answer.\n";
+
+    /**
+     * The system prompt when the provider gets the actions as tools (FB-06): no
+     * action list and no JSON format, so it is much shorter than the JSON one.
+     */
+    private String toolSystemPrompt(String playerName, String serverFacts) {
+        int max = maxToolActions();
+        String prompt = JARVIS_PERSONALITY + "\n\n" +
+                "TASK: Answer the player in character, in plain text (1-2 sentences, never JSON).\n" +
+                "When the player asks you to DO something, call the matching tool. For several things, call several " +
+                "tools in the order they should happen (at most " + max + ").\n" +
+                "Questions, small talk and opinions: just answer in text and call no tool.\n" +
+                "Your text is seen only by this player. Call a tool only for what the player actually asked for; " +
+                "never use an announcement tool to answer.\n" +
+                "Where these instructions show a JSON example such as {\"action\":\"x\",\"parameters\":{...}}, " +
+                "call the tool x with those parameters instead of writing JSON.\n\n" +
+                CONTEXT_RULES + "\n" +
+                "The requesting player is: " + playerName;
+        if (serverFacts != null && !serverFacts.isBlank()) prompt += "\n\n" + serverFacts;
+        return prompt;
+    }
+
+    // ==================== TOOL CALLING (FB-06) ====================
+
+    /**
+     * What a request needs to offer the actions as tools: the shorter system
+     * prompt used instead of the JSON one, and whether trigger_bundle is offered.
+     */
+    private record Tooling(String systemPrompt, boolean bundles) {}
+
+    private int maxToolActions() {
+        return Math.max(1, config.getInt("ai.tools.max-actions-per-reply", 3));
+    }
+
+    /**
+     * The tool wire for this provider, or null to stay on the text-JSON path:
+     * {@code ai.tools.enabled}, the provider in {@code ai.tools.providers}, never
+     * Ollama, and never Jarvis Cloud ({@code gc_} keys): its Worker strips
+     * {@code tools} from the request, so a tool prompt would reach a model with
+     * no tools and no action list.
+     */
+    private ActionSchema.Wire toolWire(String providerName, ProviderConfig pc) {
+        if (!config.getBoolean("ai.tools.enabled", true)) return null;
+        List<String> allowed = config.contains("ai.tools.providers")
+                ? config.getStringList("ai.tools.providers") : DEFAULT_TOOL_PROVIDERS;
+        boolean listed = false;
+        for (String a : allowed) if (a != null && a.trim().equalsIgnoreCase(providerName)) listed = true;
+        if (!listed) return null;
+        if (pc.apiKey != null && pc.apiKey.startsWith("gc_")) return null;
+        return switch (providerName) {
+            case "claude" -> ActionSchema.Wire.ANTHROPIC;
+            case "gemini" -> ActionSchema.Wire.GEMINI;
+            case "openai", "grok" -> ActionSchema.Wire.OPENAI;
+            default -> null; // ollama keeps format:json, which small local models need
+        };
+    }
+
+    /** Providers on the tool path when {@code ai.tools.providers} is not set. */
+    static final List<String> DEFAULT_TOOL_PROVIDERS = List.of("openai", "claude", "gemini");
+
+    /**
+     * Turn a tool-calling reply into the reply JSON the pipeline already reads:
+     * {@code {"action","parameters","response"}} for the first action, plus
+     * {@code actions} (every accepted call, in order) and {@code rejected} (notes
+     * on calls that were refused), so ActionExecutor is unchanged.
+     */
+    private String toolReply(String providerName, ActionSchema.Wire wire, String rawBody) {
+        ToolCallParser.Result r = ToolCallParser.parse(wire, rawBody, maxToolActions());
+        for (String note : r.rejected()) log.fine("Tool call from " + providerName + " rejected: " + note);
+        for (String note : r.dropped()) log.fine("Tool call from " + providerName + " dropped: " + note);
+        if (r.isEmpty()) throw new RuntimeException("Empty tool-calling reply from " + providerName);
+        String reply = toLegacyReply(r);
+        if (config.getBoolean("ai.log-usage", false)) {
+            List<String> called = new ArrayList<>();
+            for (JSONObject a : r.actions()) called.add(a.optString("action"));
+            log.info("AI tools [" + providerName + "] " + called.size() + " call(s) " + called
+                    + (r.rejected().isEmpty() ? "" : ", " + r.rejected().size() + " rejected")
+                    + (r.dropped().isEmpty() ? "" : ", " + r.dropped().size() + " over the limit"));
+        }
+        return reply;
+    }
+
+    /** See {@link #toolReply}. Package-private for tests. */
+    static String toLegacyReply(ToolCallParser.Result r) {
+        String speech = r.speech();
+        List<JSONObject> actions = new ArrayList<>();
+        for (JSONObject a : r.actions()) {
+            if ("chat".equals(a.optString("action"))) {
+                // The chat tool is plain speech in a tool call.
+                JSONObject p = a.optJSONObject("parameters");
+                String said = p == null ? "" : p.optString("message", "").trim();
+                if (speech.isEmpty() && !said.isEmpty()) speech = said;
+                continue;
+            }
+            actions.add(a);
+        }
+        JSONObject first = actions.isEmpty()
+                ? new JSONObject().put("action", "chat").put("parameters", new JSONObject())
+                : actions.get(0);
+        JSONObject out = new JSONObject()
+                .put("action", first.getString("action"))
+                .put("parameters", first.optJSONObject("parameters") == null ? new JSONObject() : first.getJSONObject("parameters"))
+                .put("response", speech)
+                .put("actions", new JSONArray(actions));
+        if (!r.rejected().isEmpty()) out.put("rejected", new JSONArray(r.rejected()));
+        return out.toString();
     }
 
     /**
@@ -1088,6 +1149,12 @@ public class AIConnector {
 
     private String sendTiered(Tier tier, String userContent, String systemContent, boolean jsonMode,
                               int maxTokens, StreamAssembler.Sink stream) throws Exception {
+        return sendTiered(tier, userContent, systemContent, jsonMode, maxTokens, stream, null);
+    }
+
+    /** @param tooling non-null to offer the actions as tools to providers on the tool path (FB-06) */
+    private String sendTiered(Tier tier, String userContent, String systemContent, boolean jsonMode,
+                              int maxTokens, StreamAssembler.Sink stream, Tooling tooling) throws Exception {
         enforceRateLimit();
 
         List<String> route = tier == Tier.LIGHT ? lightRoute : heavyRoute;
@@ -1102,8 +1169,11 @@ public class AIConnector {
         for (String tryProvider : route) {
             ProviderHealth health = providerHealth.computeIfAbsent(tryProvider, k -> new ProviderHealth());
             if (!health.isAvailable()) {
-                log.fine("Skipping " + tryProvider + " (cooldown: "
-                        + health.getCooldownRemaining() / 1000 + "s)");
+                String note = "Skipping " + tryProvider + " for " + health.getCooldownRemaining() / 1000
+                        + "s after a failure (" + health.lastError + "); using the next provider."
+                        + " /jarvis reload clears this.";
+                // Once per cooldown at INFO, so a silent fall-through to the next provider is visible.
+                if (health.firstSkip()) log.info(note); else log.fine(note);
                 continue;
             }
 
@@ -1112,7 +1182,7 @@ public class AIConnector {
             try {
                 lastUsage = null;
                 String result = sendRequestForProvider(tryProvider, userContent, systemContent, jsonMode,
-                        timeoutOverride, maxTokens, stream);
+                        timeoutOverride, maxTokens, stream, tooling);
                 health.recordSuccess();
 
                 if (lastUsage != null && this.config.getBoolean("ai.log-usage", false)) {
@@ -1144,18 +1214,39 @@ public class AIConnector {
 
     private String sendRequestForProvider(String providerName, String userContent, String systemContent,
                                           boolean jsonMode, int timeoutOverrideSeconds,
-                                          int maxTokens, StreamAssembler.Sink stream) throws Exception {
+                                          int maxTokens, StreamAssembler.Sink stream,
+                                          Tooling tooling) throws Exception {
         ProviderConfig config = providerConfigs.get(providerName);
         if (config == null) {
             throw new RuntimeException("Unknown provider: " + providerName);
         }
+        // FB-06: on the tool path the actions go as tool definitions with the
+        // shorter prompt, and the reply is read structurally into the same JSON.
+        ActionSchema.Wire toolWire = tooling == null ? null : toolWire(providerName, config);
+        if (toolWire != null) {
+            JSONArray tools = ActionSchema.tools(toolWire, reducedMode,
+                    a -> tooling.bundles() || !a.name().equals("trigger_bundle"));
+            String raw = sendRequestForProvider(providerName, userContent, tooling.systemPrompt(), jsonMode,
+                    timeoutOverrideSeconds, maxTokens, stream, config, tools);
+            return toolReply(providerName, toolWire, raw);
+        }
+        return sendRequestForProvider(providerName, userContent, systemContent, jsonMode,
+                timeoutOverrideSeconds, maxTokens, stream, config, null);
+    }
+
+    /** @param tools tool definitions to attach, or null; with tools the provider's raw body is returned */
+    private String sendRequestForProvider(String providerName, String userContent, String systemContent,
+                                          boolean jsonMode, int timeoutOverrideSeconds,
+                                          int maxTokens, StreamAssembler.Sink stream,
+                                          ProviderConfig config, JSONArray tools) throws Exception {
         int readTimeoutMs = (timeoutOverrideSeconds > 0 ? timeoutOverrideSeconds : config.timeoutSeconds) * 1000;
 
         if (stream != null && streams(providerName, config)) {
             StreamAssembler asm = new StreamAssembler(wireFor(providerName), stream,
-                    this.config.getLong("ai.streaming.min-interval-ms", 400), System::currentTimeMillis);
+                    this.config.getLong("ai.streaming.min-interval-ms", 400), System::currentTimeMillis,
+                    tools != null);
             try {
-                return send(providerName, userContent, systemContent, config, jsonMode, readTimeoutMs, maxTokens, asm);
+                return send(providerName, userContent, systemContent, config, jsonMode, readTimeoutMs, maxTokens, asm, tools);
             } catch (PlanLimitException e) {
                 throw e;
             } catch (Exception e) {
@@ -1170,16 +1261,17 @@ public class AIConnector {
                         + "); retrying without streaming.");
             }
         }
-        return send(providerName, userContent, systemContent, config, jsonMode, readTimeoutMs, maxTokens, null);
+        return send(providerName, userContent, systemContent, config, jsonMode, readTimeoutMs, maxTokens, null, tools);
     }
 
     private String send(String providerName, String userContent, String systemContent, ProviderConfig config,
-                        boolean jsonMode, int readTimeoutMs, int maxTokens, StreamAssembler asm) throws Exception {
+                        boolean jsonMode, int readTimeoutMs, int maxTokens, StreamAssembler asm,
+                        JSONArray tools) throws Exception {
         return switch (providerName) {
-            case "claude" -> sendClaudeRequest(userContent, systemContent, config, readTimeoutMs, maxTokens, asm);
-            case "gemini" -> sendGeminiRequest(userContent, systemContent, config, readTimeoutMs, asm);
+            case "claude" -> sendClaudeRequest(userContent, systemContent, config, readTimeoutMs, maxTokens, asm, tools);
+            case "gemini" -> sendGeminiRequest(userContent, systemContent, config, readTimeoutMs, asm, tools);
             case "ollama" -> sendOllamaRequest(userContent, systemContent, config, jsonMode, readTimeoutMs, asm);
-            default -> sendOpenAIStyleRequest(userContent, systemContent, config, readTimeoutMs, maxTokens, asm);
+            default -> sendOpenAIStyleRequest(userContent, systemContent, config, readTimeoutMs, maxTokens, asm, tools);
         };
     }
 
@@ -1238,6 +1330,11 @@ public class AIConnector {
             throw new StreamBroken("stream ended before the reply was complete", null);
         }
         String text = asm.finish().trim();
+        if (asm.toolMode()) {
+            // A reply that is only tool calls has no text, and that is fine (FB-06).
+            if (!asm.hasContent()) throw new StreamBroken("empty streamed reply", null);
+            return asm.assembledBody();
+        }
         if (text.isEmpty()) throw new StreamBroken("empty streamed reply", null);
         return text;
     }
@@ -1281,7 +1378,11 @@ public class AIConnector {
             String error = readErrorStream(conn);
             throw new RuntimeException("Ollama error: " + responseCode + " - " + error);
         }
-        if (asm != null) return readStream(conn, asm, readTimeoutMs);
+        if (asm != null) {
+            String text = readStream(conn, asm, readTimeoutMs);
+            lastUsage = asm.usage();
+            return text;
+        }
 
         try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
             StringBuilder response = new StringBuilder();
@@ -1289,6 +1390,7 @@ public class AIConnector {
             while ((line = br.readLine()) != null) response.append(line);
 
             JSONObject json = new JSONObject(response.toString());
+            lastUsage = ollamaUsage(json);
             JSONObject message = json.optJSONObject("message");
             if (message == null) {
                 throw new RuntimeException("No message in Ollama response");
@@ -1303,8 +1405,16 @@ public class AIConnector {
         }
     }
 
+    /** Token counts from a finished Ollama reply, for {@code ai.log-usage}; null when it has none. */
+    static String ollamaUsage(JSONObject reply) {
+        if (!reply.has("prompt_eval_count") && !reply.has("eval_count")) return null;
+        return "in=" + (reply.has("prompt_eval_count") ? reply.optInt("prompt_eval_count") : "?")
+                + " out=" + (reply.has("eval_count") ? reply.optInt("eval_count") : "?");
+    }
+
     private String sendClaudeRequest(String userContent, String systemContent, ProviderConfig config,
-                                     int readTimeoutMs, int maxTokens, StreamAssembler asm) throws Exception {
+                                     int readTimeoutMs, int maxTokens, StreamAssembler asm,
+                                     JSONArray tools) throws Exception {
         URL url = new URL(config.endpoint);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
@@ -1321,6 +1431,7 @@ public class AIConnector {
         payload.put("max_tokens", maxTokens);
         payload.put("system", systemContent);
         if (asm != null) payload.put("stream", true);
+        if (tools != null) payload.put("tools", tools);
 
         JSONArray messages = new JSONArray();
         messages.put(new JSONObject()
@@ -1363,6 +1474,7 @@ public class AIConnector {
 
             String capped = planLimitMessage(json, config.apiKey, maxTokens);
             if (capped != null) throw new PlanLimitException(capped);
+            if (tools != null) return response.toString(); // ToolCallParser reads text and tool_use blocks
 
             JSONArray content = json.optJSONArray("content");
 
@@ -1384,7 +1496,8 @@ public class AIConnector {
     }
 
     private String sendOpenAIStyleRequest(String userContent, String systemContent, ProviderConfig config,
-                                          int readTimeoutMs, int maxTokens, StreamAssembler asm) throws Exception {
+                                          int readTimeoutMs, int maxTokens, StreamAssembler asm,
+                                          JSONArray tools) throws Exception {
         URL url = new URL(config.endpoint);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
@@ -1398,6 +1511,7 @@ public class AIConnector {
         payload.put("model", config.model);
         payload.put("max_tokens", maxTokens);
         if (asm != null) payload.put("stream", true);
+        if (tools != null) payload.put("tools", tools);
 
         JSONArray messages = new JSONArray();
         messages.put(new JSONObject().put("role", "system").put("content", systemContent));
@@ -1419,6 +1533,7 @@ public class AIConnector {
             StringBuilder response = new StringBuilder();
             String line;
             while ((line = br.readLine()) != null) response.append(line);
+            if (tools != null) return response.toString(); // ToolCallParser reads content and tool_calls
             JSONObject json = new JSONObject(response.toString());
 
             JSONArray choices = json.optJSONArray("choices");
@@ -1450,7 +1565,7 @@ public class AIConnector {
     }
 
     private String sendGeminiRequest(String userContent, String systemContent, ProviderConfig config,
-                                     int readTimeoutMs, StreamAssembler asm) throws Exception {
+                                     int readTimeoutMs, StreamAssembler asm, JSONArray tools) throws Exception {
         String base = String.format(config.endpoint, config.model);
         if (asm != null) base = base.replace(":generateContent", ":streamGenerateContent");
         String resolvedEndpoint = base + "?key=" +
@@ -1472,6 +1587,7 @@ public class AIConnector {
                 .put("parts", new JSONArray().put(new JSONObject().put("text", systemContent + "\n\n" + userContent))));
 
         payload.put("contents", contents);
+        if (tools != null) payload.put("tools", tools);
 
         try (OutputStream os = conn.getOutputStream()) {
             os.write(payload.toString().getBytes(StandardCharsets.UTF_8));
@@ -1488,6 +1604,7 @@ public class AIConnector {
             StringBuilder response = new StringBuilder();
             String line;
             while ((line = br.readLine()) != null) response.append(line);
+            if (tools != null) return response.toString(); // ToolCallParser reads text and functionCall parts
             JSONObject json = new JSONObject(response.toString());
             JSONArray candidates = json.optJSONArray("candidates");
             if (candidates == null || candidates.isEmpty()) {
@@ -1562,6 +1679,11 @@ public class AIConnector {
         return c == null ? "" : c.endpoint;
     }
 
+    /** Tests: one provider's health record, created if missing. */
+    ProviderHealth health(String providerName) {
+        return providerHealth.computeIfAbsent(providerName, k -> new ProviderHealth());
+    }
+
     /** One provider's health in a word or two, whether or not it is enabled. */
     public String describe(String providerName) {
         if (!providerConfigs.containsKey(providerName)) return "unknown";
@@ -1582,7 +1704,7 @@ public class AIConnector {
         if (!providerConfigs.containsKey(providerName)) throw new IllegalArgumentException("Unknown provider: " + providerName);
         if (!"ollama".equals(providerName) && !hasApiKey(providerName)) throw new IllegalStateException("no API key set");
         String reply = sendRequestForProvider(providerName, "Reply with the single word: ready",
-                "You are a connectivity check. Answer with one word.", false, 20, 16, null);
+                "You are a connectivity check. Answer with one word.", false, 20, 16, null, null);
         ProviderHealth health = providerHealth.get(providerName);
         if (health != null) health.recordSuccess();
         return reply == null ? "" : reply.trim();

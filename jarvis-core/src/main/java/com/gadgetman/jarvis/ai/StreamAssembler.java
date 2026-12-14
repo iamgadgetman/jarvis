@@ -25,6 +25,19 @@ import java.util.function.LongSupplier;
  *
  * <p>Sentences closer together than {@code minIntervalMs} are joined and
  * sent with the next one, so a fast cloud model can't post six lines at once.
+ *
+ * <p><b>Tool mode (FB-06).</b> When the request offered tools, the model's text
+ * is plain speech, not reply JSON, so every sentence of it is spoken, and the
+ * tool calls streamed alongside it are collected. {@link #assembledBody()} then
+ * rebuilds the provider's ordinary (non-streamed) response from both, for
+ * {@link ToolCallParser}. A reply may call several tools, and the words can
+ * come before any of them (Claude usually speaks, then calls), so
+ * {@link Sink#acceptsBeforeAction} decides first. Yes (a full admin, whom no
+ * action can be refused): speech streams at once, gated by {@link Sink#accepts}
+ * for the first tool if one began before any text. No: speech is held until the
+ * reply is complete and released only if {@link Sink#acceptsAll} says yes for
+ * every tool called; otherwise (or with no tool call) it is left for the
+ * pipeline to say whole after its checks.
  */
 public final class StreamAssembler {
 
@@ -39,6 +52,18 @@ public final class StreamAssembler {
         void sentence(String text);
 
         /**
+         * Tool mode (FB-06): whether speech may be shown before any action is
+         * known. The pipeline says yes only for players no action can be refused to.
+         */
+        default boolean acceptsBeforeAction() { return true; }
+
+        /** Tool mode: whether held speech may be shown for a reply calling all of these tools. */
+        default boolean acceptsAll(java.util.List<String> actionTypes) {
+            for (String a : actionTypes) if (!accepts(a)) return false;
+            return true;
+        }
+
+        /**
          * The stream broke after some sentences were sent, and the request is
          * being retried without streaming: the retry's reply will be spoken whole.
          */
@@ -49,6 +74,8 @@ public final class StreamAssembler {
     private final Sink sink;
     private final long minIntervalMs;
     private final LongSupplier clock;
+    /** FB-06: the text is plain speech and tool calls are collected (see class doc). */
+    private final boolean tools;
 
     private final StringBuilder full = new StringBuilder();
     private boolean done;
@@ -77,11 +104,33 @@ public final class StreamAssembler {
     private long lastEmit = Long.MIN_VALUE;
     private int emitted;
 
+    // ---- tool mode ----
+    /** One tool call as it streams in: OpenAI and Anthropic send the arguments in pieces. */
+    private static final class ToolCall {
+        final int index;
+        String name = "";
+        final StringBuilder args = new StringBuilder();
+        JSONObject argsObject; // Gemini sends the call whole
+        ToolCall(int index) { this.index = index; }
+    }
+    private final java.util.List<ToolCall> calls = new java.util.ArrayList<>();
+    /** The first tool named before any text arrived; gates early speech. */
+    private String firstTool;
+    /** Speech waiting for the whole reply (acceptsBeforeAction said no). */
+    private final StringBuilder held = new StringBuilder();
+    private boolean holding;
+
     public StreamAssembler(Wire wire, Sink sink, long minIntervalMs, LongSupplier clock) {
+        this(wire, sink, minIntervalMs, clock, false);
+    }
+
+    /** @param tools the request offered tools: speech is plain text, tool calls are collected (FB-06) */
+    public StreamAssembler(Wire wire, Sink sink, long minIntervalMs, LongSupplier clock, boolean tools) {
         this.wire = wire;
         this.sink = sink;
         this.minIntervalMs = Math.max(0, minIntervalMs);
         this.clock = clock == null ? System::currentTimeMillis : clock;
+        this.tools = tools;
     }
 
     // ==================== wire layer ====================
@@ -115,6 +164,19 @@ public final class StreamAssembler {
                     if (delta != null && delta.has("content") && !delta.isNull("content")) {
                         text(delta.optString("content", ""));
                     }
+                    JSONArray tc = delta == null ? null : delta.optJSONArray("tool_calls");
+                    if (tools && tc != null) {
+                        for (int i = 0; i < tc.length(); i++) {
+                            JSONObject t = tc.optJSONObject(i);
+                            if (t == null) continue;
+                            ToolCall call = call(t.optInt("index", i));
+                            JSONObject fn = t.optJSONObject("function");
+                            if (fn == null) continue;
+                            String name = fn.optString("name", "");
+                            if (!name.isEmpty() && call.name.isEmpty()) { call.name = name; toolStarted(name); }
+                            call.args.append(fn.optString("arguments", ""));
+                        }
+                    }
                 }
                 if (j.has("error")) throw new IllegalStateException("stream error: " + j.opt("error"));
             }
@@ -124,6 +186,17 @@ public final class StreamAssembler {
                     case "content_block_delta" -> {
                         JSONObject d = j.optJSONObject("delta");
                         if (d != null && "text_delta".equals(d.optString("type"))) text(d.optString("text", ""));
+                        if (tools && d != null && "input_json_delta".equals(d.optString("type"))) {
+                            call(j.optInt("index", -1)).args.append(d.optString("partial_json", ""));
+                        }
+                    }
+                    case "content_block_start" -> {
+                        JSONObject b = j.optJSONObject("content_block");
+                        if (tools && b != null && "tool_use".equals(b.optString("type"))) {
+                            ToolCall call = call(j.optInt("index", -1));
+                            call.name = b.optString("name", "");
+                            toolStarted(call.name);
+                        }
                     }
                     case "message_start" -> {
                         JSONObject m = j.optJSONObject("message");
@@ -157,7 +230,16 @@ public final class StreamAssembler {
                 if (parts != null) {
                     for (int i = 0; i < parts.length(); i++) {
                         JSONObject p = parts.optJSONObject(i);
-                        if (p != null) text(p.optString("text", ""));
+                        if (p == null || p.optBoolean("thought", false)) continue;
+                        text(p.optString("text", ""));
+                        JSONObject fc = p.optJSONObject("functionCall");
+                        if (tools && fc != null) {
+                            ToolCall call = call(calls.size());
+                            call.name = fc.optString("name", "");
+                            JSONObject a = fc.optJSONObject("args");
+                            call.argsObject = a == null ? new JSONObject() : a;
+                            toolStarted(call.name);
+                        }
                     }
                 }
                 if (c != null && c.has("finishReason")) done = true;
@@ -171,7 +253,8 @@ public final class StreamAssembler {
     public void text(String delta) {
         if (delta == null || delta.isEmpty()) return;
         full.append(delta);
-        scan();
+        if (tools) speech(delta);
+        else scan();
     }
 
     /**
@@ -179,6 +262,18 @@ public final class StreamAssembler {
      * the whole text for the normal parse.
      */
     public String finish() {
+        if (tools) responseClosed = true;
+        if (holding) {
+            holding = false;
+            // No tool called: plain chat the pipeline says whole, as before streaming.
+            // Only a complete reply: a broken stream may not have sent every tool yet.
+            java.util.List<String> names = done && !calls.isEmpty() ? releasableTools() : null;
+            if (names != null && sink.acceptsAll(names)) {
+                streaming = true;
+                for (int i = 0; i < held.length(); i++) responseChar(held.charAt(i));
+            }
+            held.setLength(0);
+        }
         if (Boolean.TRUE.equals(streaming)) {
             String tail = sentence.toString().strip();
             sentence.setLength(0);
@@ -187,6 +282,124 @@ public final class StreamAssembler {
         }
         return full.toString();
     }
+
+    // ==================== tool mode ====================
+
+    /** Plain speech: every sentence goes out, gated once by the first tool known (or "chat"). */
+    private void speech(String delta) {
+        if (streaming == null && !holding) {
+            if (!sink.acceptsBeforeAction()) holding = true;
+            else if (firstTool != null) streaming = sink.accepts(firstTool);
+            else streaming = true;
+        }
+        if (holding) {
+            held.append(delta);
+            return;
+        }
+        if (!streaming) return;
+        for (int i = 0; i < delta.length(); i++) responseChar(delta.charAt(i));
+    }
+
+    private void toolStarted(String name) {
+        if (holding) {
+            // More tools may follow (a refused one among them): decide once the reply is in.
+            return;
+        } else if (streaming == null) {
+            if (firstTool == null && name != null && !name.isEmpty()) firstTool = name;
+            return;
+        }
+        // Words came first: the sentence in progress is finished, and what was
+        // spoken is the whole of what a retry would have said.
+        if (Boolean.TRUE.equals(streaming)) {
+            String tail = sentence.toString().strip();
+            sentence.setLength(0);
+            if (!tail.isEmpty()) queue(tail);
+            flush(true);
+        }
+        responseClosed = true;
+    }
+
+    private ToolCall call(int index) {
+        for (ToolCall c : calls) if (c.index == index) return c;
+        ToolCall c = new ToolCall(index);
+        calls.add(c);
+        return c;
+    }
+
+    /**
+     * The tools held speech would speak for, read exactly as the pipeline will
+     * read them ({@link ToolCallParser}); null when any call would be rejected
+     * (unknown tool, bad arguments), so that reply is left to the pipeline, which
+     * says it didn't quite catch that instead of speaking for it.
+     */
+    private java.util.List<String> releasableTools() {
+        ActionSchema.Wire w = switch (wire) {
+            case OPENAI_SSE -> ActionSchema.Wire.OPENAI;
+            case ANTHROPIC_SSE -> ActionSchema.Wire.ANTHROPIC;
+            case GEMINI_SSE -> ActionSchema.Wire.GEMINI;
+            case OLLAMA_NDJSON -> null;
+        };
+        if (w == null) return null;
+        ToolCallParser.Result r = ToolCallParser.parse(w, assembledBody(), Integer.MAX_VALUE);
+        if (!r.rejected().isEmpty() || r.actions().isEmpty()) return null;
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (org.json.JSONObject a : r.actions()) names.add(a.getString("action"));
+        return names;
+    }
+
+    /** Whether the reply carried anything: text or at least one tool call. */
+    public boolean hasContent() {
+        return !full.toString().isBlank() || !calls.isEmpty();
+    }
+
+    /**
+     * The streamed reply rebuilt as the provider's non-streamed response body
+     * (text plus tool calls), for {@link ToolCallParser}. Arguments that never
+     * became valid JSON are passed through as text, so the parser rejects that call.
+     */
+    public String assembledBody() {
+        String text = full.toString();
+        switch (wire) {
+            case ANTHROPIC_SSE -> {
+                JSONArray content = new JSONArray();
+                if (!text.isBlank()) content.put(new JSONObject().put("type", "text").put("text", text));
+                for (ToolCall c : calls) {
+                    String a = c.args.toString().strip();
+                    Object input;
+                    try {
+                        input = a.isEmpty() ? new JSONObject() : new JSONObject(a);
+                    } catch (Exception e) {
+                        input = a;
+                    }
+                    content.put(new JSONObject().put("type", "tool_use").put("name", c.name).put("input", input));
+                }
+                return new JSONObject().put("content", content).toString();
+            }
+            case GEMINI_SSE -> {
+                JSONArray parts = new JSONArray();
+                if (!text.isBlank()) parts.put(new JSONObject().put("text", text));
+                for (ToolCall c : calls) {
+                    parts.put(new JSONObject().put("functionCall", new JSONObject().put("name", c.name)
+                            .put("args", c.argsObject == null ? new JSONObject() : c.argsObject)));
+                }
+                return new JSONObject().put("candidates", new JSONArray().put(new JSONObject()
+                        .put("content", new JSONObject().put("parts", parts)))).toString();
+            }
+            default -> {
+                JSONArray tc = new JSONArray();
+                for (ToolCall c : calls) {
+                    tc.put(new JSONObject().put("type", "function").put("function", new JSONObject()
+                            .put("name", c.name).put("arguments", c.args.toString())));
+                }
+                JSONObject message = new JSONObject().put("role", "assistant").put("content", text);
+                if (!tc.isEmpty()) message.put("tool_calls", tc);
+                return new JSONObject().put("choices", new JSONArray().put(new JSONObject().put("message", message)))
+                        .toString();
+            }
+        }
+    }
+
+    public boolean toolMode() { return tools; }
 
     /** Tell the sink the stream was given up after it spoke (see {@link Sink#abandoned}). */
     public void abandon() {

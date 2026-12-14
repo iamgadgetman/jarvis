@@ -16,6 +16,7 @@ import com.gadgetman.jarvis.core.text.RichLine;
 import com.gadgetman.jarvis.npc.ButlerService;
 import com.gadgetman.jarvis.schematics.RequestFeatures;
 import com.gadgetman.jarvis.schematics.SchematicLibrary;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
@@ -459,6 +460,12 @@ public class IntentPipeline {
                         && !unaskedAction(actionType, message)
                         && !mayBeRefused(actionType, admin);
             }
+            @Override public boolean acceptsBeforeAction() {
+                // Tool mode (FB-06): words that arrive before the tool call are shown at
+                // once only to a full admin, whom no action can be refused. Anyone else's
+                // wait for the call, so a refused order is never answered "at once, sir".
+                return admin;
+            }
             @Override public void sentence(String text) {
                 spoke.set(true);
                 scheduler().sync(() -> {
@@ -479,6 +486,11 @@ public class IntentPipeline {
             String actionType     = action.optString("action", "unknown");
             JSONObject parameters = action.optJSONObject("parameters");
             String aiResponse     = action.optString("response", "");
+            // FB-06: a tool-calling reply may carry several actions (the first is
+            // the one above) and notes on tool calls that were refused.
+            JSONArray allActions  = action.optJSONArray("actions");
+            boolean misheard      = action.optJSONArray("rejected") != null
+                    && !action.getJSONArray("rejected").isEmpty();
 
             if (actionType.isEmpty() || actionType.equals("unknown")) {
                 throw new RuntimeException("No action in AI response");
@@ -520,6 +532,15 @@ public class IntentPipeline {
                 });
                 return;
             }
+            // FB-06: the model called a tool that doesn't exist, or with arguments
+            // that don't fit it, and nothing else: say so rather than guess.
+            if (misheard && "chat".equals(chosen) && "chat".equals(actionType) && reply.isBlank() && !alreadySpoken) {
+                scheduler().sync(() -> {
+                    thinking.stop();
+                    sink.feedback(player, Colors.GRAY + MISHEARD);
+                });
+                return;
+            }
             // FB-13: a chat reply with no words used to say nothing at all.
             if (("chat".equals(chosen) || "talk".equals(chosen)) && reply.isBlank() && !alreadySpoken) {
                 platform.log().warn("Model returned " + chosen + " with an empty response for \""
@@ -533,7 +554,47 @@ public class IntentPipeline {
 
             scheduler().sync(() -> {
                 thinking.stop();
-                executeAction(player, chosen, finalParams, reply, message, source, sink, alreadySpoken);
+                // FB-06: further tool calls in the same reply run in order after the
+                // first, each through the same checks.
+                List<JSONObject> followUps = new ArrayList<>();
+                if (allActions != null) {
+                    for (int i = 1; i < allActions.length(); i++) {
+                        JSONObject next = allActions.optJSONObject(i);
+                        if (next != null) followUps.add(next);
+                    }
+                }
+                // The model's reply speaks for every action in it ("Following, sir, and
+                // here are your diamonds"). If the player may not have any one of them,
+                // the reply isn't said at all: each action answers for itself, and the
+                // refused ones with the refusal (FB-05's rule, kept for several actions).
+                boolean anyRefused = !followUps.isEmpty() && refused(player, chosen, finalParams);
+                for (JSONObject next : followUps) {
+                    if (refused(player, next.optString("action", ""), next.optJSONObject("parameters"))) anyRefused = true;
+                }
+                String spoken = anyRefused ? "" : reply;
+                // ConfirmationManager holds one pending action per player, so one reply
+                // may queue at most one [Confirm]; a later one is asked for again.
+                boolean confirmTaken = needsConfirmation(player, chosen, finalParams);
+                executeAction(player, chosen, finalParams, spoken, message, source, sink, alreadySpoken || anyRefused);
+                for (JSONObject next : followUps) {
+                    String type = next.optString("action", "");
+                    JSONObject nextParams = next.optJSONObject("parameters");
+                    // Skipped actions are skipped before the [Confirm] slot is claimed, so
+                    // only an action that will really be queued takes it.
+                    if (skipFollowUp(type, nextParams, message)) continue;
+                    if (needsConfirmation(player, type, nextParams)) {
+                        if (confirmTaken) {
+                            sink.feedback(player, Colors.YELLOW + oneAtATime(type));
+                            continue;
+                        }
+                        confirmTaken = true;
+                    }
+                    executeFollowUp(player, type, nextParams, message, source, sink);
+                }
+                if (misheard) {
+                    boolean anyRan = allActions != null && !allActions.isEmpty();
+                    sink.feedback(player, Colors.GRAY + (anyRan ? MISHEARD_SOME : MISHEARD));
+                }
             });
 
         } catch (Exception e) {
@@ -629,6 +690,68 @@ public class IntentPipeline {
         return executor != null && executor.handles(actionType);
     }
 
+    /** FB-06: every tool call in the reply was refused (unknown tool or bad arguments). */
+    static final String MISHEARD = "Jarvis: I didn't quite catch that, sir. Could you say it another way?";
+    /** FB-06: some tool calls ran, at least one was refused. */
+    static final String MISHEARD_SOME = "Jarvis: I didn't quite catch all of that, sir.";
+
+    /** An admin action this player's permissions refuse (ActionPermissions). Server thread. */
+    private boolean refused(Owner player, String actionType, JSONObject parameters) {
+        if (actionType == null || actionType.isBlank() || jarvisSummon(actionType, parameters)) return false;
+        ActionExecutor executor = core.actions();
+        return executor != null && executor.handles(actionType) && !ActionPermissions.allowed(player, actionType);
+    }
+
+    /**
+     * An admin action executeAction will queue for [Confirm]: dangerous, allowed by
+     * the player's permissions, and not declined by reduced mode.
+     */
+    private boolean needsConfirmation(Owner player, String actionType, JSONObject parameters) {
+        if (actionType == null || actionType.isBlank() || jarvisSummon(actionType, parameters)) return false;
+        ActionExecutor executor = core.actions();
+        if (ai.isReducedMode() && RESTRICTED_IN_REDUCED_MODE.contains(actionType)
+                && !platform.config().getBoolean("ai.reduced-mode.allow-risky-actions", false)) return false;
+        return executor != null && executor.handles(actionType)
+                && executor.dangerousActions().contains(actionType)
+                && ActionPermissions.allowed(player, actionType);
+    }
+
+    /** FB-06: a second confirm-gated action in one reply is not queued over the first. */
+    static String oneAtATime(String actionType) {
+        return "Jarvis: One thing at a time, sir: confirm or cancel that first, then ask me for "
+                + actionType.replace('_', ' ') + " again.";
+    }
+
+    /**
+     * A second or third action from one tool-calling reply (FB-06). The same
+     * guards as the first: an announcement or summon nobody asked for is
+     * skipped, a public action with no message is skipped, and permissions,
+     * reduced mode and confirmation apply inside executeAction. Not remembered
+     * separately: the exchange was recorded once with the first action.
+     */
+    private void executeFollowUp(Owner player, String actionType, JSONObject parameters,
+                                 String message, Source source, Responder sink) {
+        if (skipFollowUp(actionType, parameters, message)) return;
+        executeAction(player, actionType, parameters, "", message, source, sink, true, true);
+    }
+
+    /** True (and logged) when a follow-up action is not run at all: empty, unasked, or a blank announcement. */
+    private boolean skipFollowUp(String actionType, JSONObject parameters, String message) {
+        if (actionType == null || actionType.isBlank()) return true;
+        boolean unasked = jarvisSummon(actionType, parameters)
+                ? unaskedJarvisSummon(actionType, parameters, message)
+                : unaskedAction(actionType, message);
+        if (unasked) {
+            platform.log().fine("Skipping unasked follow-up action " + actionType);
+            return true;
+        }
+        if (PUBLIC_ACTIONS.contains(actionType) && blankMessage(parameters)) {
+            platform.log().warn("Model picked " + actionType + " with no message; skipped.");
+            return true;
+        }
+        return false;
+    }
+
     // Package-private for tests.
     void executeAction(Owner player, String actionType, JSONObject parameters,
                                String aiResponse, String originalMessage,
@@ -640,6 +763,13 @@ public class IntentPipeline {
     private void executeAction(Owner player, String actionType, JSONObject parameters,
                                String aiResponse, String originalMessage,
                                Source source, Responder sink, boolean alreadySpoken) {
+        executeAction(player, actionType, parameters, aiResponse, originalMessage, source, sink, alreadySpoken, false);
+    }
+
+    /** @param followUp a later action from the same reply (FB-06): not logged to memory again */
+    private void executeAction(Owner player, String actionType, JSONObject parameters,
+                               String aiResponse, String originalMessage,
+                               Source source, Responder sink, boolean alreadySpoken, boolean followUp) {
 
         ActionExecutor executor = core.actions();
         ButlerService npc = core.butlers();
@@ -670,7 +800,7 @@ public class IntentPipeline {
         }
 
         // Butler memory: remember this exchange (async — DB writes off-thread)
-        if (core.database() != null) {
+        if (core.database() != null && !followUp) {
             String finalAction = actionType;
             scheduler().async(() -> {
                 core.database().logChatInteraction(player.id().toString(), originalMessage, aiResponse, finalAction);
