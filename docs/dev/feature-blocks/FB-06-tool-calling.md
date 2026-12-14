@@ -148,7 +148,7 @@ ollama]` for the run only; the config was restored afterwards. Owner still to co
 | 5 `how are you?` → plain speech, no tool call | **pass**: plain reply, `AI tools [claude] 0 call(s)` |
 | 6 Jarvis Cloud: repeat step 1 (expect text path: see As built) | not run: default routing sends chat to Ollama first; covered by `jarvisCloud_noTools` |
 | 7 Non-admin: follow + 5 diamonds → no model speech, refusal shown | not run: the bot account is an admin |
-| 8 Admin: two console commands → one [Confirm] | partial: Claude batched both into one `console_commands` call, one [Confirm] listing both (left to expire). The "one thing at a time" line wasn't reached |
+| 8 Admin: two console commands → one [Confirm] | partial: Claude batched both into one `console_commands` call, one [Confirm] listing both (left to expire). The "one thing at a time" line wasn't reached. **Owner re-run (22:48) pass in the log**: "kill all creepers and also teleport me to 0 64 0" gave `AI tools [claude] 2 call(s) [clear_mobs, teleport]`, one [Confirm], and the teleport did not run alongside it. The confirmed `clear_mobs` then failed with `Unknown dimension 'minecraft:world'` (old bug, see below). What chat showed for the teleport is still for the owner to confirm |
 
 Found on the way (not FB-06 bugs; follow-ups):
 - A provider in cooldown is skipped with a FINE log only, so a request silently falls through to
@@ -157,3 +157,6 @@ Found on the way (not FB-06 bugs; follow-ups):
 - Ollama replies never set usage, so `ai.log-usage` prints nothing for them.
 - On the text path a small model sent "rain" as a `potion_effect` (the "give me speed" example), giving
   `Unknown effect: RAIN`.
+- `clear_mobs` and `clear_drops` (and `summon`) build `execute in <world name>`, using the Bukkit
+  folder name (`world`) where a dimension key (`minecraft:overworld`) is needed, so on a default
+  server they fail with `Unknown dimension 'minecraft:world'`. Dates from v0.0.9; not FB-06.
