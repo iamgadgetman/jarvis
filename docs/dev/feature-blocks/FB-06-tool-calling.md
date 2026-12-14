@@ -151,6 +151,9 @@ the steps not run (2, 4, 6, 7).
 | 8 Admin: two console commands → one [Confirm] | partial: Claude batched both into one `console_commands` call, one [Confirm] listing both (left to expire). The "one thing at a time" line wasn't reached. **Owner re-run (22:48) pass in the log**: "kill all creepers and also teleport me to 0 64 0" gave `AI tools [claude] 2 call(s) [clear_mobs, teleport]`, one [Confirm], and the teleport did not run alongside it. The confirmed `clear_mobs` then failed with `Unknown dimension 'minecraft:world'` (old bug, see below). What chat showed for the teleport is still for the owner to confirm |
 
 Found on the way (not FB-06 bugs; follow-ups):
+Fixed for 0.18.1 (see CHANGELOG): the cooldown skip and reload, Ollama usage, and the world-name bug.
+The prompt's 'kill all creepers' example now points at `clear_mobs`. The rain→potion slip is left alone:
+it's a small-model mistake, not a code bug.
 - A provider in cooldown is skipped with a FINE log only, so a request silently falls through to
   Ollama. `/jarvis reload` does not clear the cooldown. A visible "served by …" or "skipping …" line
   would have saved an hour here.
