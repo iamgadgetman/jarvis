@@ -9,6 +9,12 @@
   come through correct and several actions can ride one reply. Ollama keeps the
   text format. `ai.tools` in config.
 
+### Fixed
+
+- **Clearing mobs and drops, and summoning, work on a default world.** These
+  actions sent the world's folder name where Minecraft wants a dimension id and
+  failed with "Unknown dimension". A radius now counts from the player, not 0,0,0.
+
 ## v0.18.0 (2026-11-15) — Jarvis settles in
 
 ### Security
