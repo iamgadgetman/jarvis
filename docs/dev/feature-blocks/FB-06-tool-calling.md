@@ -136,8 +136,8 @@ through correct and several actions can ride one reply. Ollama keeps the text fo
 
 First live run 2026-12-13 on GadgetCraft (build 6c22eb7), driven headless as an admin bot
 account. Claude steps used a direct Anthropic key, endpoint blank and `ai.routing.light: [claude,
-ollama]` for the run only; the config was restored afterwards. Owner still to confirm; do not mark
-`tested` until then.
+ollama]` for the run only; the config was restored afterwards. Owner marked the block `tested` on 2026-12-13 on these results and waived
+the steps not run (2, 4, 6, 7).
 
 | Step | Result |
 |---|---|
