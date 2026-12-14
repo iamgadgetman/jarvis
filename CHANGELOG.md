@@ -1,6 +1,6 @@
 # Jarvis Changelog
 
-## v0.18.1 (2026-12-13) — Jarvis does two things at once
+## v0.18.1 (2026-12-14) — Jarvis does two things at once
 
 ### Changed
 
