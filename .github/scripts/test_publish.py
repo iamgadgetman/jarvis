@@ -16,7 +16,12 @@ class VersionRanges(unittest.TestCase):
 
     def test_short_names_as_bukkit_lists_them(self):
         names = ["1.20", "1.21", "1.21.11", "26", "26.2", "27"]
-        self.assertEqual(publish.select_versions(names, "1.21.11..26.2"), ["1.21", "1.21.11", "26", "26.2"])
+        self.assertEqual(publish.select_versions(names, "1.21.11..26.2", short_names=True), ["1.21", "1.21.11", "26", "26.2"])
+
+    def test_short_name_is_a_real_release_elsewhere(self):
+        # On Modrinth and minecraft.curseforge.com '1.21' is the 1.21.0 release, below a 1.21.11 floor.
+        names = ["26.2", "26.1.2", "26.1", "1.21.11", "1.21.1", "1.21"]
+        self.assertEqual(publish.select_versions(names, "1.21.11..26.2"), ["26.2", "26.1.2", "26.1", "1.21.11"])
 
     def test_nothing_in_range_says_what_there_is(self):
         with self.assertRaises(SystemExit) as e:
