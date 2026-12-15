@@ -60,8 +60,29 @@ ai:
 Setting `ai.provider` to a single provider name uses that one exclusively.
 
 A provider that fails goes on an exponential cooldown up to five minutes, so a
-box with no Ollama installed costs the next caller nothing. Providers with no
-API key are skipped, Ollama excepted.
+box with no Ollama installed costs the next caller nothing. The first time a
+provider is skipped for its cooldown, the console says so and why;
+`/jarvis reload` clears every cooldown. Providers with no API key are skipped,
+Ollama excepted.
+
+## Tool calling
+
+On OpenAI, Claude and Gemini, Jarvis hands the model his actions as typed
+tools instead of asking for JSON in the text. Parameters come back in the right
+shape, and one reply can carry several actions: "clear the weather and give me
+some bread" does both. Every action is still checked against the player's
+permissions, and actions that need a **[Confirm]** ask for one at a time.
+
+```yaml
+ai:
+  tools:
+    enabled: true
+    providers: [openai, claude, gemini]   # add grok to try it
+    max-actions-per-reply: 3              # further actions in the same reply are dropped
+```
+
+Ollama and Jarvis Cloud (`gc_` keys) always use the text format, one action per
+reply. To keep that everywhere, set `ai.tools.enabled: false`.
 
 ---
 

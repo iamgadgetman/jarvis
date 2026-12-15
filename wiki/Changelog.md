@@ -10,6 +10,31 @@ This page keeps only the shape of recent history; the file is the record.
 
 ---
 
+## v0.18.1 — Jarvis does two things at once
+
+- **Several actions in one reply.** On OpenAI, Claude and Gemini, Jarvis's
+  actions are typed tools, so parameters come through right and one sentence
+  can carry up to three ("clear the weather and give me some bread"). Each is
+  still checked against the player's permissions. Ollama and Jarvis Cloud keep
+  the text format. See [AI Providers](AI-Providers#tool-calling).
+- **Clearing mobs and drops, and summoning, work on a default world.** They
+  failed with "Unknown dimension"; a radius now counts from the player.
+- **A provider on cooldown says so** in the console, and `/jarvis reload`
+  clears every cooldown.
+- **Ollama replies report token counts** when `ai.log-usage` is on.
+
+## v0.18.0 — Jarvis settles in
+
+- **AI actions need the player's permission** (`jarvis.admin` or
+  `jarvis.admin.actions.<action>`; op on Fabric and NeoForge).
+- **Jarvis Cloud activation**: AI without your own API key, from
+  `/jarvis cloud activate`.
+- **Jobs work without a summons**, one `/jarvis undo` for everything he
+  builds, build previews that wait for yes, and memory of conversations and
+  events.
+- **Replies stream**, and voice models are installed only when you ask.
+- **NeoForge for Minecraft 26.1.2 and 26.2** as well as 26.3.
+
 ## v0.17.0 — the same butler on Fabric and NeoForge
 
 One release, three files: `jarvis-paper`, `jarvis-fabric`, `jarvis-neoforge`.
