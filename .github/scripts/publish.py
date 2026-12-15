@@ -66,24 +66,25 @@ def parse_range(spec):
     return lo, hi
 
 
-def in_range(name, lo, hi):
+def in_range(name, lo, hi, short_names=False):
     """Whether a platform's version name falls inside low..high.
 
-    A name with fewer parts than the bounds ('1.21' beside '1.21.11', which
-    is how dev.bukkit.org lists them) counts when it is the prefix of a bound
-    or lies strictly between them.
+    With short_names, a name with fewer parts than the bounds ('1.21' beside
+    '1.21.11') counts when it is the prefix of a bound. That is how
+    dev.bukkit.org lists versions: '1.21' there stands for the whole line.
+    Everywhere else '1.21' is the 1.21.0 release and is compared as a number.
     """
     v = parse_version(name)
     if v is None:
         return False
-    if lo[:len(v)] == v or hi[:len(v)] == v:
+    if short_names and (lo[:len(v)] == v or hi[:len(v)] == v):
         return True
     return lo <= v <= hi
 
 
-def select_versions(names, spec):
+def select_versions(names, spec, short_names=False):
     lo, hi = parse_range(spec)
-    chosen = [n for n in names if in_range(n, lo, hi)]
+    chosen = [n for n in names if in_range(n, lo, hi, short_names)]
     if not chosen:
         raise SystemExit(f"no game version on the platform falls in {spec}; it lists: {', '.join(names[:40])}")
     return chosen
@@ -214,7 +215,7 @@ def curseforge_version_ids(host, types, versions, spec, extras):
     game, other = {}, {}
     for v in versions:
         (game if is_game(v) else other).setdefault(v["name"], v["id"])
-    chosen = select_versions([n for n in game if parse_version(n)], spec)
+    chosen = select_versions([n for n in game if parse_version(n)], spec, short_names=host == "dev.bukkit.org")
     ids = [game[n] for n in chosen]
     for extra in extras:
         if extra not in other:
