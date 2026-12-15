@@ -40,7 +40,8 @@ whether any is on cooldown after failing.
   so the error is about the key rather than the fallback chain.
 - **Ollama unreachable** — `/jarvis ai endpoint ollama http://your-box:11434`,
   and check the port is open from the game server. A failed provider goes on
-  an exponential cooldown up to five minutes.
+  an exponential cooldown up to five minutes; the console logs the first skip,
+  and `/jarvis reload` clears it once the cause is fixed.
 - **He answers only sometimes** — `natural-language.require-prefix` may be on,
   in which case he wants his name first. `cooldown-ms` also rate-limits chat
   parsing.
