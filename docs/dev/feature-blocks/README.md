@@ -7,10 +7,8 @@ WorldGuard respect and build-experience memory. This folder holds the ten that r
 cut into blocks that one Claude Code agent can finish, one unit test suite can cover,
 and one in-game session can verify.
 
-**Start these after 0.18.0 is cut** (ladder-hatch fix, release checklist in
-`~/apps/claude/jarvis/Jarvis 0.18.0 Fixes.md`). Until then, branch blocks off
-`release/0.18.0` and rebase when it lands on `main`. Commits stay local until the owner
-says push.
+0.18.0 and 0.18.1 are out, and every block below is `tested`. Branch new blocks
+(FB-17 on) off `main`. Commits stay local until the owner says push.
 
 ## The blocks
 
