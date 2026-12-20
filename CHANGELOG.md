@@ -263,6 +263,10 @@
   opening now gets glass (shutters go beside it, not in it), cobwebs appear only
   when you ask for something abandoned or haunted, and a stair used as a chair
   stands alone by the table instead of stacking into stairs to nowhere.
+- **Ladders reach the loft.** A ladder the model ran up into a floor or ceiling
+  beam was shifted aside and buried, leaving the loft with no way up. The rung
+  now replaces that block, and a ladder that stops just under a floor it can
+  step out onto gets its hatch cut through.
 
 ### Developer tooling
 

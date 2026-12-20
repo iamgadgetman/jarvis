@@ -6,22 +6,26 @@ chooses *what* to do; deterministic Java does it. Owner: Gadget (iamgadgetman).
 
 ## Where we are
 
-- Branch `release/0.18.0`. Commits are **local only — do not push** until the owner says
-  so. Stage named paths; **never `git add -A` or `git add .`**.
+- 0.18.1 is released (2026-12-14) and `main` carries it. Work branches off `main`.
+  Commits are **local only — do not push** until the owner says so. Stage named
+  paths; **never `git add -A` or `git add .`**.
 - This repo is public on GitHub. Nothing in it may carry private IPs, internal hostnames,
   tokens or keys (see `~/apps/claude/.claude/rules/public-repos.md`). Live-server
   details (host, AMP, restart script) live **outside** the repo in
   `~/apps/claude/jarvis/NEXT-STEPS-builds.md` and `build-fixtures/`.
-- Shipped in 0.18.0 so far: Jarvis Cloud activation (`/jarvis cloud …`), `UndoService`
-  (one undo for every placement path), auto-summon (`ButlerService.ensurePresent`),
-  GraalJS script builds with `DoorwayClearer`, `WalkwayClearer`, `HangingTrimmer`,
-  `BlockIdFixer`, NeoForge 26.1/26.2 compat. Open: the ladder-hatch bug (step 1 of
-  `NEXT-STEPS-builds.md`).
+- 0.18.0 shipped Jarvis Cloud activation (`/jarvis cloud …`), `UndoService` (one undo
+  for every placement path), auto-summon (`ButlerService.ensurePresent`), GraalJS script
+  builds with `DoorwayClearer`, `WalkwayClearer`, `HangingTrimmer`, `BlockIdFixer`, the
+  ladder-hatch fix (`ScriptBuildPlanner.cutLadderHatches`), NeoForge 26.1/26.2 compat,
+  and every feature block except FB-06. 0.18.1 added FB-06, native tool calling
+  (`ai.tools`), and dimension-id fixes for clear/summon.
+- Every feature block in `docs/dev/feature-blocks/` is `tested`; nothing is queued. New
+  work starts as FB-17.
 
 ## Build and test
 
 ```bash
-# Unit tests — fast, offline, no server. Run after every change. (~238 tests)
+# Unit tests — fast, offline, no server. Run after every change. (~460 tests)
 cd jarvis-core && mvn -q -o test
 
 # One test class
@@ -84,7 +88,7 @@ status. The `/feature-block FB-NN` skill runs the standard loop:
 
 1. Read the block's spec. Do its **Audit first** step before writing code — several ideas
    are partly built already.
-2. Branch `fb/NN-short-name` off `release/0.18.0` (or `main` once 0.18.0 is merged).
+2. Branch `fb/NN-short-name` off `main`.
    Touch only the files the spec lists unless the PR explains why.
 3. Add or extend the unit tests the spec names. `cd jarvis-core && mvn -q -o test` green.
 4. Add the config keys and comments the spec lists.
