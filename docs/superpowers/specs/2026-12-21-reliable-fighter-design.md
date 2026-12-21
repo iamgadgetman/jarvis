@@ -1,6 +1,6 @@
 # Jarvis 0.18.2: a fighter you can rely on (design)
 
-Status: draft for owner approval. Date: 2026-12-21.
+Status: ready for owner approval. Date: 2026-12-21.
 Follows: 0.18.1. Precedes: 0.19.0, which drops Citizens (outline at the end).
 
 ## Why
@@ -129,6 +129,11 @@ The owner picked: 0.18.2 = A with C as its last resort; 0.19.0 = B.
 
 ### 1. Never hurts the owner
 
+- **Who is protected (owner's decision):** every player, not just his owner,
+  so a friend standing beside the owner is safe too. With
+  `defender.friendly-fire: true` a server gets vanilla behaviour back (for
+  example for player-versus-player fights). Below, "the owner" means any
+  player.
 - A Paper listener cancels damage to the owner when the damager is Jarvis or
   a projectile Jarvis shot, and cancels the owner catching fire from those.
   Paper events: `EntityDamageByEntityEvent` and `EntityCombustByEntityEvent`,
@@ -196,7 +201,10 @@ The owner picked: 0.18.2 = A with C as its last resort; 0.19.0 = B.
 
 ### 4. Calling for help
 
-- Triggers: chat "help", "Jarvis help", "help me" (fast path, no model call);
+- Triggers: chat "help" or "help me" **only after his name** ("Jarvis, help",
+  "Jarvis help me"; owner's decision, because `chat.require-prefix` is off by
+  default and a bare "help me" to a friend must not summon him), through the
+  fast path with no model call;
   `/jarvis rescue` (alias `/jarvis sos`; `/jarvis help` is already the command
   list); and a **Help me!** button on the bell's main page.
 - Effect: if he is not out, summon. If he is more than
