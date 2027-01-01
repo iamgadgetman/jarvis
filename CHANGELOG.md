@@ -13,6 +13,25 @@
 - **Given items no longer vanish when the inventory is full (Paper).** What
   doesn't fit drops at the player's feet and the reply says how many. One
   request gives at most 100 stacks, the same as `/give`.
+- **Builds no longer destroy what a block holds.** A full chest, a written sign
+  or anything else with contents undo can't bring back is left where it is, and
+  Jarvis says how many he went around. Undo and redo leave such blocks alone
+  too, so a chest you filled after he placed it stays. This covers AI builds,
+  simple shapes and his own schematic pastes, not WorldEdit's.
+- **Undo keeps a block you turned or changed.** It compared only the kind of
+  block, so stairs you had turned round were undone anyway. Undo history from
+  earlier versions still loads, and is compared the old way.
+- **One build at a time for each player.** A simple shape could start during
+  another build, after which cancel and progress followed the wrong one.
+- **No building during an undo.** A build or paste started while an undo was
+  still going could count blocks as in place just before the undo took them
+  away. Jarvis now asks you to wait until the undo is done.
+- **One plan at a time for each player.** Two AI requests in quick succession
+  could leave an outline drawing forever, or build the wrong plan on "yes".
+  `/jarvis build cancel` now also drops a plan still being drawn up.
+- **Stopping the server mid-build keeps its undo.** What had gone up by then can
+  be undone after the restart, and the last history writes finish before the
+  database closes.
 
 ### Development
 

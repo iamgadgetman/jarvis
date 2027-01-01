@@ -388,6 +388,8 @@ public class SchematicLibrary {
             return;
         }
 
+        if (undo.refuseWhileRunning(player)) return;
+
         // Bring him if he is not out (butler.auto-summon)
         if (!butlers.ensurePresent(player)) return;
 
@@ -434,6 +436,7 @@ public class SchematicLibrary {
     private void placeSchematic(Owner player, String name, SchemReader.SchematicData data) {
         World world = platform.world(player.world()).orElse(null);
         if (world == null) return;
+        if (undo.refuseWhileRunning(player)) return;   // one may have started while the file loaded
         UndoService.Recorder record = undo.begin(player, world, "schematic: " + name, false);
         BlockPos origin = player.pos().block();
         int blocksPerTick = platform.config().getInt("build.blocks-per-tick", 50);
@@ -449,6 +452,7 @@ public class SchematicLibrary {
                 + data.width + "x" + data.height + "x" + data.length + ")...");
 
         final int[] placed = {0};
+        final int[] kept = {0};
         final int[] index = {0};
         final long startTime = System.currentTimeMillis();
 
@@ -476,9 +480,15 @@ public class SchematicLibrary {
                         try {
                             BlockPos at = origin.offset(x + data.offsetX, y + data.offsetY, z + data.offsetZ);
                             BlockState was = world.block(at);
-                            if (!was.equals(state)) record.record(at, was, state.id());
-                            world.setBlock(at, state, false);
-                            placed[0]++;
+                            if (was.matches(state)) {
+                                placed[0]++;
+                            } else if (world.holdsData(at)) {
+                                kept[0]++;   // undo could not bring its contents back
+                            } else {
+                                world.setBlock(at, state, false);
+                                record.record(at, was, world.block(at));
+                                placed[0]++;
+                            }
                         } catch (Exception e) {
                             // Skip invalid blocks
                         }
@@ -505,6 +515,7 @@ public class SchematicLibrary {
                 player.message(Colors.WHITE + "  File: " + data.fileName);
                 player.message(Colors.WHITE + "  Blocks placed: " + placed[0]);
                 player.message(Colors.WHITE + "  Time: " + duration + " seconds");
+                if (kept[0] > 0) player.message(UndoService.keptNotice(kept[0]));
                 if (undo.isEnabled()) {
                     player.message(Colors.GRAY + "  Use /jarvis undo to revert");
                 }

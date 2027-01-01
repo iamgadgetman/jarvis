@@ -108,6 +108,26 @@ class SchematicLibraryTest {
     }
 
     @Test
+    @DisplayName("a paste is refused while an undo is still taking blocks away")
+    void noPasteDuringAnUndo() throws IOException {
+        writeHut("barn");
+        f.core.schematics().scanFolder();
+        f.core.schematics().pasteSchematic(p, "barn");
+        f.tick(5);
+        f.core.undo().undo(p, 1);
+        assertTrue(f.core.undo().isRunning(p));
+
+        f.core.schematics().pasteSchematic(p, "barn");
+        assertTrue(p.wasTold("still putting the last lot back"), String.join("\n", p.plainMessages()));
+        f.tick(5);
+        assertTrue(f.world.block(p.pos.block()).isAir(), "only the undo ran");
+
+        f.core.schematics().pasteSchematic(p, "barn");
+        f.tick(5);
+        assertEquals(Ids.STONE_BRICKS, f.world.block(p.pos.block()).id());
+    }
+
+    @Test
     @DisplayName("the native reader reads the file and pastes it where you stand")
     void pastesNatively() throws IOException {
         writeHut("hut");

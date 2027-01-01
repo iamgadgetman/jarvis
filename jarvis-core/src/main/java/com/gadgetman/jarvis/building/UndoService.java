@@ -10,6 +10,7 @@ import com.gadgetman.jarvis.core.platform.World;
 import com.gadgetman.jarvis.core.text.Colors;
 import com.gadgetman.jarvis.core.world.BlockPos;
 import com.gadgetman.jarvis.core.world.BlockState;
+import com.gadgetman.jarvis.core.world.Ids;
 import com.gadgetman.jarvis.core.world.WorldId;
 import com.gadgetman.jarvis.memory.BuildExperience;
 import com.gadgetman.jarvis.memory.ExperienceMemory;
@@ -31,11 +32,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -57,17 +59,56 @@ import java.util.zip.GZIPOutputStream;
  * <p>Mining is not recorded, and neither are the blocks the mining jobs set
  * down while they work (floor patches, fluid plugs, ladders, torches):
  * putting those back would reopen lava and water into a mine he dug.
- * Container contents are not recorded either.
+ * What a block holds beyond its state (items, sign text) is not recorded
+ * either, so builds never replace a block that holds any, and undo and redo
+ * leave one alone: see {@link World#holdsData}.
  */
 public class UndoService {
 
     /**
      * What a placement replaced, states and all. Restoring only the id would
      * turn a staircase the build covered into a stack of default-facing stairs
-     * on undo. {@code newId} is what Jarvis put there, the test for whether a
-     * player has changed the block since.
+     * on undo. {@code placed} is the block as it stood once Jarvis had put it
+     * there, the test for whether a player has changed it since.
+     *
+     * @param idOnly read from a record written before 0.18.2, which kept only
+     *        the placed block's id; that is then all there is to compare
      */
-    public record BuildAction(BlockPos pos, BlockState original, String newId) { }
+    public record BuildAction(BlockPos pos, BlockState original, BlockState placed, boolean idOnly) {
+        public BuildAction(BlockPos pos, BlockState original, BlockState placed) {
+            this(pos, original, placed, false);
+        }
+
+        boolean unchanged(BlockState now) {
+            return idOnly ? now.id().equals(placed.id()) : sameBlock(placed, now);
+        }
+    }
+
+    /**
+     * Same block, same properties. Left out are the few properties the game
+     * rewrites by itself when a neighbour changes, such as which sides a fence
+     * connects on: putting a block next to a fence is not an edit to the fence.
+     */
+    static boolean sameBlock(BlockState expected, BlockState now) {
+        if (expected.equals(now)) return true;
+        if (!expected.id().equals(now.id())) return false;
+        Set<String> derived = derivedProps(now.id());
+        if (derived.isEmpty()) return false;
+        Map<String, String> a = new HashMap<>(expected.props()), b = new HashMap<>(now.props());
+        a.keySet().removeAll(derived);
+        b.keySet().removeAll(derived);
+        return a.equals(b);
+    }
+
+    private static final Set<String> SIDES = Set.of("north", "east", "south", "west", "up");
+
+    private static Set<String> derivedProps(String id) {
+        if (BuildingAssistant.connects(id)) return SIDES;
+        if (id.endsWith("_stairs")) return Set.of("shape");      // corner or straight; facing and half are not
+        if (id.endsWith("_leaves")) return Set.of("distance");
+        if (id.equals(Ids.GRASS_BLOCK) || id.equals(Ids.PODZOL) || id.equals("minecraft:mycelium")) return Set.of("snowy");
+        return Set.of();
+    }
 
     /** A block to set back on redo: what undo left there, and what to put back. */
     private record Change(BlockPos pos, BlockState expected, BlockState restore) { }
@@ -88,9 +129,13 @@ public class UndoService {
             this.aiGenerated = aiGenerated;
         }
 
-        /** Note one block before it is changed. */
-        public void record(BlockPos pos, BlockState original, String newId) {
-            actions.add(new BuildAction(pos, original, newId));
+        /**
+         * Note one changed block: what was there, and what is there now. Read
+         * {@code placed} back from the world after placing it. A plan may name
+         * only some of a block's properties; the world names them all.
+         */
+        public void record(BlockPos pos, BlockState original, BlockState placed) {
+            actions.add(new BuildAction(pos, original, placed));
         }
 
         /** The memory row this build produced, so undoing it demotes that row and no other. */
@@ -186,7 +231,7 @@ public class UndoService {
                         BlockPos pos = new BlockPos(x, y, z);
                         BlockState now = world.block(pos);
                         if (!now.equals(was)) {
-                            recorder.record(pos, was, now.id());
+                            recorder.record(pos, was, now);
                             changed++;
                         }
                     }
@@ -211,7 +256,8 @@ public class UndoService {
 
     /** Database writes, run in the order they were made. */
     private final Queue<Runnable> writes = new ConcurrentLinkedQueue<>();
-    private final AtomicBoolean draining = new AtomicBoolean();
+    /** Held by whoever is running the queued writes. */
+    private final ReentrantLock draining = new ReentrantLock();
     private volatile boolean persist;
 
     private boolean enabled = true;
@@ -341,7 +387,7 @@ public class UndoService {
                 + Colors.GRAY + " (" + blocks(total) + ")...");
 
         List<List<Change>> redo = new ArrayList<>();
-        int[] restored = {0}, skipped = {0};
+        int[] restored = {0}, skipped = {0}, holding = {0};
         int[] batchIndex = {0}, actionIndex = {-1};
         List<Change> current = new ArrayList<>();
 
@@ -361,12 +407,14 @@ public class UndoService {
                 World w = worlds.get(batchIndex[0]);
                 BuildAction a = actions.get(actionIndex[0]--);
                 BlockState now = w.block(a.pos());
-                if (now.id().equals(a.newId())) {
+                if (!a.unchanged(now)) {
+                    skipped[0]++;
+                } else if (w.holdsData(a.pos())) {
+                    holding[0]++;
+                } else {
                     current.add(new Change(a.pos(), a.original(), now));
                     w.setBlock(a.pos(), a.original(), false);
                     restored[0]++;
-                } else {
-                    skipped[0]++;
                 }
                 done++;
                 if (actionIndex[0] < 0) {
@@ -381,9 +429,7 @@ public class UndoService {
                 running.remove(owner.id());
                 redoable.put(owner.id(), List.copyOf(batches));
                 redoChanges.put(owner.id(), redo);
-                owner.message(Colors.GREEN + "Restored " + blocks(restored[0]) + "."
-                        + (skipped[0] > 0 ? Colors.GRAY + " Skipped " + fmt(skipped[0])
-                        + " changed since." : ""));
+                owner.message(Colors.GREEN + "Restored " + blocks(restored[0]) + "." + left(skipped[0], holding[0]));
             }
         });
         running.put(owner.id(), task);
@@ -440,7 +486,7 @@ public class UndoService {
         }
 
         owner.message(Colors.YELLOW + "Jarvis: Putting it up again, sir...");
-        int[] placed = {0}, skipped = {0};
+        int[] placed = {0}, skipped = {0}, holding = {0};
         int[] k = {0}, idx = {-1};
         Task task = platform.scheduler().every(1L, 1L, self -> {
             int done = 0;
@@ -455,12 +501,14 @@ public class UndoService {
                 }
                 Change c = list.get(idx[0]--);
                 BlockState now = w.block(c.pos());
-                if (now.id().equals(c.expected().id())) {
-                    recorders.get(k[0]).record(c.pos(), now, c.restore().id());
-                    w.setBlock(c.pos(), c.restore(), false);
-                    placed[0]++;
-                } else {
+                if (!sameBlock(c.expected(), now)) {
                     skipped[0]++;
+                } else if (w.holdsData(c.pos())) {
+                    holding[0]++;
+                } else {
+                    w.setBlock(c.pos(), c.restore(), false);
+                    recorders.get(k[0]).record(c.pos(), now, w.block(c.pos()));
+                    placed[0]++;
                 }
                 done++;
                 if (idx[0] < 0) {
@@ -477,9 +525,7 @@ public class UndoService {
                             System.currentTimeMillis(), r.aiGenerated, r.actions.size(), r.experience,
                             -1, List.copyOf(r.actions), null));
                 }
-                owner.message(Colors.GREEN + "Replaced " + blocks(placed[0]) + "."
-                        + (skipped[0] > 0 ? Colors.GRAY + " Skipped " + fmt(skipped[0])
-                        + " changed since." : ""));
+                owner.message(Colors.GREEN + "Replaced " + blocks(placed[0]) + "." + left(skipped[0], holding[0]));
             }
         });
         running.put(owner.id(), task);
@@ -510,6 +556,30 @@ public class UndoService {
         return running.containsKey(owner.id());
     }
 
+    /**
+     * True (and said) while an undo or redo is still going. A build started then
+     * would count blocks that are about to be taken away as already in place.
+     */
+    public boolean refuseWhileRunning(Owner owner) {
+        if (!isRunning(owner)) return false;
+        owner.message(Colors.YELLOW + "Jarvis: One moment, sir — I'm still putting the last lot back.");
+        return true;
+    }
+
+    /** Told to the player when a build or paste went around blocks that hold something. */
+    public static String keptNotice(int n) {
+        return Colors.YELLOW + "Jarvis: " + Colors.WHITE + "I left " + blocks(n) + " in the way alone, sir: "
+                + (n == 1 ? "it holds" : "they hold") + " items, writing or other contents I couldn't put back.";
+    }
+
+    /** What undo or redo left alone, and why; empty when nothing was. */
+    private static String left(int changed, int holding) {
+        String s = "";
+        if (changed > 0) s += " Skipped " + fmt(changed) + " changed since.";
+        if (holding > 0) s += " Left " + fmt(holding) + " holding items, writing or other contents.";
+        return s.isEmpty() ? s : Colors.GRAY + s;
+    }
+
     /** "1 block", "1,240 blocks". */
     static String blocks(int n) {
         return fmt(n) + (n == 1 ? " block" : " blocks");
@@ -531,36 +601,58 @@ public class UndoService {
     // ==================== STORAGE ====================
 
     /** Queue a database write behind every earlier one. */
-    private void write(Runnable op) {
+    void write(Runnable op) {
         if (!persist) return;
         writes.add(op);
-        platform.scheduler().async(this::drain);
-    }
-
-    private void drain() {
-        if (!draining.compareAndSet(false, true)) return;
         try {
-            Runnable op;
-            while ((op = writes.poll()) != null) {
-                try {
-                    op.run();
-                } catch (RuntimeException e) {
-                    log.warn("Undo history write failed: " + e.getMessage());
-                }
-            }
-        } finally {
-            draining.set(false);
+            platform.scheduler().async(this::drain);
+        } catch (RuntimeException e) {
+            // A server takes no new tasks from a plugin it is stopping. The
+            // write stays queued and flush() runs it.
+            log.fine("Undo history write left for shutdown: " + e.getMessage());
         }
-        // A write queued while this one was finishing would otherwise wait
-        // for the next.
-        if (!writes.isEmpty()) drain();
     }
 
-    /** Run every queued write now. Called at shutdown, before the database closes. */
+    /** Run the queued writes, unless another thread already is: it will get to them. */
+    private void drain() {
+        do {
+            if (draining.isHeldByCurrentThread() || !draining.tryLock()) return;
+            try {
+                runWrites();
+            } finally {
+                draining.unlock();
+            }
+            // A write queued while this one was finishing would otherwise wait
+            // for the next.
+        } while (!writes.isEmpty());
+    }
+
+    /** Caller holds {@link #draining}. */
+    private void runWrites() {
+        Runnable op;
+        while ((op = writes.poll()) != null) {
+            try {
+                op.run();
+            } catch (RuntimeException e) {
+                log.warn("Undo history write failed: " + e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Finish every write: waits for one already running on another thread, then
+     * runs the rest here. Called at shutdown, before the database closes. The
+     * writes never wait on the server thread, so this cannot deadlock.
+     */
     public void flush() {
         for (Task t : running.values()) t.cancel();
         running.clear();
-        drain();
+        draining.lock();
+        try {
+            runWrites();
+        } finally {
+            draining.unlock();
+        }
     }
 
     private void load() {
@@ -632,12 +724,21 @@ public class UndoService {
 
     // ==================== ENCODING ====================
 
-    /** One line per block, "x y z\toriginal\tnewId", gzipped. */
+    /** Fourth column of a stored block: its placed state is complete. */
+    private static final String FULL = "full";
+
+    /**
+     * One line per block, "x y z\toriginal\tplaced\tfull", gzipped. Records
+     * from before 0.18.2 have no fourth column, and their third is a bare id.
+     * The marker is needed because a block with no properties looks the same.
+     */
     static byte[] encode(List<BuildAction> actions) {
         StringBuilder sb = new StringBuilder(actions.size() * 40);
         for (BuildAction a : actions) {
             sb.append(a.pos().x()).append(' ').append(a.pos().y()).append(' ').append(a.pos().z())
-              .append('\t').append(spec(a.original())).append('\t').append(a.newId()).append('\n');
+              .append('\t').append(spec(a.original())).append('\t').append(spec(a.placed()));
+            if (!a.idOnly()) sb.append('\t').append(FULL);
+            sb.append('\n');
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (GZIPOutputStream gz = new GZIPOutputStream(out)) {
@@ -663,7 +764,7 @@ public class UndoService {
             String[] xyz = cols[0].split(" ");
             out.add(new BuildAction(
                     new BlockPos(Integer.parseInt(xyz[0]), Integer.parseInt(xyz[1]), Integer.parseInt(xyz[2])),
-                    parseSpec(cols[1]), cols[2]));
+                    parseSpec(cols[1]), parseSpec(cols[2]), cols.length < 4 || !FULL.equals(cols[3])));
         }
         return out;
     }

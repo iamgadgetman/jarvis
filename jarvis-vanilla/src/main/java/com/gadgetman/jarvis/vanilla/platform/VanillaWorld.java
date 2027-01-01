@@ -27,6 +27,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
@@ -129,6 +131,19 @@ public final class VanillaWorld implements World {
         return level.getBlockEntity(VanillaWorlds.mc(pos)) instanceof net.minecraft.world.Container c
                 ? Optional.of(new VanillaContainer(server(), c))
                 : Optional.empty();
+    }
+
+    /** What the block would save, against what a fresh one of its kind would. */
+    @Override
+    public boolean holdsData(BlockPos pos) {
+        net.minecraft.core.BlockPos p = VanillaWorlds.mc(pos);
+        BlockEntity here = level.getBlockEntity(p);
+        if (here == null) return false;
+        net.minecraft.world.level.block.state.BlockState s = level.getBlockState(p);
+        if (s.is(Blocks.COMPARATOR)) return false;   // its output signal; the game works it out again
+        BlockEntity fresh = s.getBlock() instanceof EntityBlock maker ? maker.newBlockEntity(p, s) : null;
+        return fresh == null
+                || !here.saveCustomOnly(level.registryAccess()).equals(fresh.saveCustomOnly(level.registryAccess()));
     }
 
     @Override

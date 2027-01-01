@@ -114,17 +114,22 @@ Undo covers everything he puts down for you as a job: AI builds, the simple
 shapes, and schematic pastes, including WorldEdit's on Paper. Each job comes
 back exactly as it was before — the grass and flowers a paste replaced, and
 stairs and logs facing the way they faced. A large undo goes back a few blocks
-per tick, as the build did, and ends with a count: "Restored 1,240 blocks."
+per tick, as the build did, and ends with a count: "Restored 1,240 blocks." He
+won't start another build for you until it is done.
 
 - **Your changes are kept.** A block someone changed after he placed it is left
-  alone and counted: "Skipped 1 changed since."
+  alone and counted: "Skipped 1 changed since." Turning a stair or opening a
+  door counts as a change; a fence joining up with its neighbour does not.
+- **Contents are kept.** A chest with items in it, a written sign, a spawner and
+  the like can't be put back by undo, so he builds around them and tells you
+  how many he left. Undo and redo leave them alone too. A WorldEdit paste does
+  replace them, and undo brings back only the empty block.
 - **History survives a restart.** The last `build.undo-history` jobs (10 by
   default) are kept per player in Jarvis's database.
 - **Redo is one level** and lasts until the restart or your next build.
 - **Not undone:** mining, and the blocks the mining jobs set down as they go
   (floor patches, plugs over lava and water, ladders and torches) — putting
-  those back would reopen the hazards in a mine he dug. Chest and other
-  container contents are not recorded either.
+  those back would reopen the hazards in a mine he dug.
 - Undoing an AI build soon after it finished tells his experience memory that
   plan was wrong, as before.
 

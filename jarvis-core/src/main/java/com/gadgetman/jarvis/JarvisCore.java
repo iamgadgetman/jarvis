@@ -406,6 +406,7 @@ public final class JarvisCore {
     }
 
     public void rotatedPaste(Owner player, String name, int degrees) {
+        if (undo().refuseWhileRunning(player)) return;
         schematicExtras.rotateAndPaste(player, name, degrees);
     }
 

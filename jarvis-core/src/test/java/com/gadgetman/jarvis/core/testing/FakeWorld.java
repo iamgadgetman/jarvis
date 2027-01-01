@@ -37,6 +37,7 @@ public final class FakeWorld implements World {
     private final Map<BlockPos, Integer> blockLight = new HashMap<>();
     private final Map<BlockPos, Integer> skyLight = new HashMap<>();
     private final Map<BlockPos, FakeContainer> containers = new HashMap<>();
+    private final Map<BlockPos, String> signs = new HashMap<>();
     public final List<FakeEntity> entities = new ArrayList<>();
     public final List<String> sounds = new ArrayList<>();
     public final List<String> particles = new ArrayList<>();
@@ -99,6 +100,18 @@ public final class FakeWorld implements World {
         return this;
     }
 
+    /** A sign with something written on it. */
+    public FakeWorld sign(BlockPos pos, String text) {
+        set(pos, BlockState.of("minecraft:oak_sign"));
+        signs.put(pos, text);
+        return this;
+    }
+
+    /** What the sign here says, or null. */
+    public String signText(BlockPos pos) {
+        return signs.get(pos);
+    }
+
     public FakeWorld light(BlockPos pos, int block, int sky) {
         blockLight.put(pos, block);
         skyLight.put(pos, sky);
@@ -138,8 +151,12 @@ public final class FakeWorld implements World {
 
     @Override
     public void setBlock(BlockPos pos, BlockState state, boolean physics) {
+        // As in the game: a different block takes the old one's contents with it.
+        if (!block(pos).id().equals(state.id())) {
+            containers.remove(pos);
+            signs.remove(pos);
+        }
         set(pos, state);
-        if (state.isAir()) containers.remove(pos);
     }
 
     @Override public boolean isSolid(BlockPos pos) { return !NON_SOLID.contains(block(pos).id()) && !isSapling(pos); }
@@ -204,6 +221,12 @@ public final class FakeWorld implements World {
     @Override
     public Optional<Container> container(BlockPos pos) {
         return Optional.ofNullable(containers.get(pos));
+    }
+
+    @Override
+    public boolean holdsData(BlockPos pos) {
+        FakeContainer c = containers.get(pos);
+        return signs.containsKey(pos) || (c != null && !c.contents().isEmpty());
     }
 
     @Override
