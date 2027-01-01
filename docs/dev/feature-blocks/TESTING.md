@@ -10,6 +10,21 @@ cd jarvis-core && mvn -q -o test            # whole suite, offline, ~238 tests t
 cd jarvis-core && mvn -q -o test -Dtest=FastPathParserTest
 ```
 
+The Paper adapter has its own tests, run on MockBukkit (an in-memory stand-in for the
+server). They need JDK 25; Maven may default to an older one:
+
+```bash
+JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 mvn -q -o test -pl jarvis-paper -am
+```
+
+- Extend `testing/PaperTest`: it loads Jarvis with one player online. Citizens is absent,
+  so `jarvis.core()` is null and anything behind it can't be tested here.
+- `FailOnUnimplemented` turns a call MockBukkit doesn't support (such as
+  `getTargetBlockExact`) into a failure. Without it the test is skipped and the build
+  stays green.
+- MockBukkit is not Paper. Citizens, WorldEdit, voice, real vanilla commands and the
+  1.21.8 floor are still checked in Layer 2.
+
 Rules:
 - Each block's spec names its test classes. Write them from the **spec**, not from the
   implementation — the `test-engineer` subagent does this on purpose with the spec and
