@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- **Jarvis starts without Simple Voice Chat (Paper).** In 0.18.1, a server
+  without that plugin failed to start Jarvis at all, with a
+  `NoClassDefFoundError` in the log. Voice is optional again.
 - **An action for a player who isn't online does nothing.** It used to
   land on whoever asked: "set Bob to creative" with Bob offline or misspelled
   put the asker in creative. Jarvis now answers "Bob isn't online."
