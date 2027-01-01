@@ -1,5 +1,21 @@
 # Jarvis Changelog
 
+## v0.18.2 (unreleased)
+
+### Fixed
+
+- **An action for a player who isn't online does nothing.** It used to
+  land on whoever asked: "set Bob to creative" with Bob offline or misspelled
+  put the asker in creative. Jarvis now answers "Bob isn't online."
+- **Given items no longer vanish when the inventory is full (Paper).** What
+  doesn't fit drops at the player's feet and the reply says how many. One
+  request gives at most 100 stacks, the same as `/give`.
+
+### Development
+
+- **The Paper adapter has unit tests.** MockBukkit, a test-only dependency, runs
+  items, events, menus, the controller bell and admin actions without a server.
+
 ## v0.18.1 (2026-12-14) — Jarvis does two things at once
 
 ### Changed
