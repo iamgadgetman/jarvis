@@ -13,13 +13,40 @@ import com.gadgetman.jarvis.core.world.Item;
 import com.gadgetman.jarvis.core.world.Tag;
 import com.gadgetman.jarvis.core.world.Vec3;
 import com.gadgetman.jarvis.core.world.WorldId;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.ChunkSnapshot;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Nameable;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
+import org.bukkit.block.Banner;
+import org.bukkit.block.Beacon;
+import org.bukkit.block.Bed;
+import org.bukkit.block.Beehive;
+import org.bukkit.block.Bell;
 import org.bukkit.block.Block;
+import org.bukkit.block.Campfire;
+import org.bukkit.block.Comparator;
+import org.bukkit.block.Conduit;
+import org.bukkit.block.DaylightDetector;
+import org.bukkit.block.DecoratedPot;
+import org.bukkit.block.EnchantingTable;
+import org.bukkit.block.EnderChest;
+import org.bukkit.block.Lockable;
+import org.bukkit.block.SculkCatalyst;
+import org.bukkit.block.SculkSensor;
+import org.bukkit.block.SculkShrieker;
+import org.bukkit.block.Sign;
+import org.bukkit.block.Skull;
+import org.bukkit.block.TileState;
+import org.bukkit.block.sign.Side;
+import org.bukkit.block.sign.SignSide;
+import org.bukkit.inventory.BlockInventoryHolder;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.loot.Lootable;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -113,6 +140,49 @@ public final class PaperWorld implements World {
         return at(pos).getState() instanceof org.bukkit.block.Container c
                 ? Optional.of(new PaperContainer(c.getInventory()))
                 : Optional.empty();
+    }
+
+    @Override
+    public boolean holdsData(BlockPos pos) {
+        return at(pos).getState() instanceof TileState t && holdsData(t);
+    }
+
+    /**
+     * The API has no "has this been touched", so each kind is asked about what
+     * it can hold. A kind not listed here counts as holding something.
+     */
+    private static boolean holdsData(TileState t) {
+        if (!t.getPersistentDataContainer().isEmpty()) return true;               // another plugin's
+        if (t instanceof Nameable n && n.customName() != null) return true;
+        if (t instanceof Lockable l && l.isLocked()) return true;
+        if (t instanceof Lootable l && l.getLootTable() != null) return true;     // a chest nobody has opened yet
+        if (t instanceof org.bukkit.block.Container c) return !c.getSnapshotInventory().isEmpty(); // this half only, of a double chest
+        if (t instanceof Sign s) return hasText(s.getSide(Side.FRONT)) || hasText(s.getSide(Side.BACK));
+        if (t instanceof Banner b) return !b.getPatterns().isEmpty();
+        if (t instanceof Skull s) return s.hasOwner();
+        if (t instanceof Campfire c) {
+            for (int i = 0; i < c.getSize(); i++) {
+                ItemStack it = c.getItem(i);
+                if (it != null && !it.isEmpty()) return true;
+            }
+            return false;
+        }
+        if (t instanceof DecoratedPot p) {
+            return !p.getInventory().isEmpty() || p.getSherds().values().stream().anyMatch(m -> m != Material.BRICK);
+        }
+        if (t instanceof BlockInventoryHolder h) return !h.getInventory().isEmpty();   // lectern, jukebox, bookshelf
+        if (t instanceof Beehive b) return b.getEntityCount() > 0;
+        if (t instanceof Beacon b) return b.getPrimaryEffect() != null;
+        return !(t instanceof Bed || t instanceof Bell || t instanceof EnderChest || t instanceof EnchantingTable
+                || t instanceof DaylightDetector || t instanceof Comparator || t instanceof Conduit
+                || t instanceof SculkSensor || t instanceof SculkCatalyst || t instanceof SculkShrieker);
+    }
+
+    private static boolean hasText(SignSide side) {
+        for (Component line : side.lines()) {
+            if (!PlainTextComponentSerializer.plainText().serialize(line).isBlank()) return true;
+        }
+        return false;
     }
 
     @Override

@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -52,12 +54,15 @@ public class SchematicLibrary {
     private final LitematicConverter litematicConverter;
     private final SchemReader schemReader;
     private Accelerator accelerator;
+    /** Pastes still placing blocks, counted for each player. */
+    private final Map<UUID, Integer> pasting = new ConcurrentHashMap<>();
 
     public SchematicLibrary(Platform platform, ButlerService butlers, UndoService undo) {
         this.platform = platform;
         this.log = platform.log();
         this.butlers = butlers;
         this.undo = undo;
+        undo.refuseWhen(this::refuseUndo);
         this.schematicFolder = platform.dataDir().resolve("schematics");
         initializeFolder();
         this.litematicConverter = new LitematicConverter(log, platform.scheduler(), schematicFolder, this::scanFolder);
@@ -388,6 +393,8 @@ public class SchematicLibrary {
             return;
         }
 
+        if (undo.refuseWhileRunning(player)) return;
+
         // Bring him if he is not out (butler.auto-summon)
         if (!butlers.ensurePresent(player)) return;
 
@@ -430,10 +437,22 @@ public class SchematicLibrary {
         });
     }
 
+    /** No undo or redo under a paste; true (and said) when there is one. */
+    private boolean refuseUndo(Owner player) {
+        if (!pasting.containsKey(player.id())) return false;
+        player.message(Colors.YELLOW + "Jarvis: One moment, sir — I'm still pasting. Undo will work once it's done.");
+        return true;
+    }
+
+    private void pasteEnded(Owner player) {
+        pasting.computeIfPresent(player.id(), (id, n) -> n > 1 ? n - 1 : null);
+    }
+
     /** Place schematic blocks in the world. Server thread. */
     private void placeSchematic(Owner player, String name, SchemReader.SchematicData data) {
         World world = platform.world(player.world()).orElse(null);
         if (world == null) return;
+        if (undo.refuseWhileRunning(player)) return;   // one may have started while the file loaded
         UndoService.Recorder record = undo.begin(player, world, "schematic: " + name, false);
         BlockPos origin = player.pos().block();
         int blocksPerTick = platform.config().getInt("build.blocks-per-tick", 50);
@@ -449,11 +468,14 @@ public class SchematicLibrary {
                 + data.width + "x" + data.height + "x" + data.length + ")...");
 
         final int[] placed = {0};
+        final int[] kept = {0};
         final int[] index = {0};
         final long startTime = System.currentTimeMillis();
 
+        pasting.merge(player.id(), 1, Integer::sum);
         platform.scheduler().every(1L, 1L, self -> {
             if (!player.isOnline()) {
+                pasteEnded(player);
                 undo.commit(record);   // what went down before they left is still undoable
                 self.cancel();
                 return;
@@ -476,9 +498,15 @@ public class SchematicLibrary {
                         try {
                             BlockPos at = origin.offset(x + data.offsetX, y + data.offsetY, z + data.offsetZ);
                             BlockState was = world.block(at);
-                            if (!was.equals(state)) record.record(at, was, state.id());
-                            world.setBlock(at, state, false);
-                            placed[0]++;
+                            if (was.matches(state)) {
+                                placed[0]++;
+                            } else if (world.holdsData(at)) {
+                                kept[0]++;   // undo could not bring its contents back
+                            } else {
+                                world.setBlock(at, state, false);
+                                record.record(at, was, world.block(at));
+                                placed[0]++;
+                            }
                         } catch (Exception e) {
                             // Skip invalid blocks
                         }
@@ -497,6 +525,7 @@ public class SchematicLibrary {
 
             // Check completion
             if (index[0] >= total) {
+                pasteEnded(player);
                 long duration = (System.currentTimeMillis() - startTime) / 1000;
                 player.message("");
                 player.message(Colors.GREEN + "========================================");
@@ -505,6 +534,7 @@ public class SchematicLibrary {
                 player.message(Colors.WHITE + "  File: " + data.fileName);
                 player.message(Colors.WHITE + "  Blocks placed: " + placed[0]);
                 player.message(Colors.WHITE + "  Time: " + duration + " seconds");
+                if (kept[0] > 0) player.message(UndoService.keptNotice(kept[0]));
                 if (undo.isEnabled()) {
                     player.message(Colors.GRAY + "  Use /jarvis undo to revert");
                 }

@@ -70,6 +70,13 @@ public class BuildingAssistant {
     private com.gadgetman.jarvis.ConfirmationManager confirmations;
     /** Plans waiting for the player's yes, with their particle outline. Server thread only. */
     private final Map<UUID, PendingBuild> pending = new ConcurrentHashMap<>();
+    /**
+     * The request each player has with the planner. Planning runs off the
+     * server thread, so the answer can arrive after the request was cancelled;
+     * an answer whose token is no longer here is dropped.
+     */
+    private final Map<UUID, Object> planning = new ConcurrentHashMap<>();
+    private java.util.function.LongSupplier clock = System::currentTimeMillis;
     /** The pending-confirmation action name for a previewed build. */
     public static final String CONFIRM_ACTION = "build_confirm";
 
@@ -115,6 +122,7 @@ public class BuildingAssistant {
         this.database = database;
         this.progression = progression;
         this.undo = undo;
+        undo.refuseWhen(this::refuseUndo);
         loadConfig();
         this.quota = database == null ? null
                 : new BuildQuota(platform, database, System::currentTimeMillis, java.time.ZoneId.systemDefault());
@@ -170,8 +178,21 @@ public class BuildingAssistant {
         return planner;
     }
 
-    /** Releases the script engine. Called from plugin shutdown. */
+    /**
+     * Stop everything under way and release the script engine. Called from
+     * plugin shutdown, before the undo history is flushed and the database
+     * closes: a half-finished build goes into the history like any other.
+     * Safe to call again.
+     */
     public void shutdown() {
+        planning.clear();
+        for (UUID id : List.copyOf(pending.keySet())) dropPending(id);
+        for (BuildState state : List.copyOf(activeBuilds.values())) {
+            if (!stop(state)) continue;
+            undo.commit(state.undo);
+            log.info("Build stopped by shutdown after " + state.placedBlocks + "/" + state.totalBlocks
+                    + " blocks; it can still be undone.");
+        }
         if (scriptPlanner != null) scriptPlanner.shutdown();
     }
 
@@ -184,6 +205,8 @@ public class BuildingAssistant {
         final Queue<BlockPlacement> queue = new LinkedList<>();
         int totalBlocks;
         int placedBlocks;
+        /** Blocks left alone because they hold items, writing and so on. */
+        int keptBlocks;
         Task task;
         final long startTime = System.currentTimeMillis();
         /** What this build has replaced, for undo. Set when the build starts. */
@@ -234,14 +257,17 @@ public class BuildingAssistant {
 
     /** Start an AI-powered build. */
     public void startBuild(Owner player, String description) {
-        if (activeBuilds.containsKey(player.id())) {
-            player.message(Colors.RED + "You already have an active build!");
-            player.message(Colors.GRAY + "Use /jarvis build cancel to stop it first.");
+        if (refuseSecondBuild(player)) return;
+
+        PendingBuild waiting = pending.get(player.id());
+        if (waiting != null && expired(waiting)) {
+            expirePreview(player, waiting);
+        } else if (waiting != null) {
+            player.message(Colors.YELLOW + "Jarvis: There's a build waiting for your yes or no, sir.");
             return;
         }
-
-        if (pending.containsKey(player.id())) {
-            player.message(Colors.YELLOW + "Jarvis: There's a build waiting for your yes or no, sir.");
+        if (planning.containsKey(player.id())) {
+            tellStillPlanning(player);
             return;
         }
         // FB-07: the cooldown and daily budget, before the model is asked anything.
@@ -259,6 +285,12 @@ public class BuildingAssistant {
         World world = platform.world(player.world()).orElse(null);
         if (world == null) return;
 
+        final Object request = new Object();
+        if (planning.putIfAbsent(player.id(), request) != null) {
+            tellStillPlanning(player);
+            return;
+        }
+
         player.message(Colors.YELLOW + "Jarvis is planning your build: " + Colors.WHITE + description);
         player.message(Colors.GRAY + "Please wait while the AI generates the structure...");
 
@@ -274,6 +306,7 @@ public class BuildingAssistant {
 
         // Generate build asynchronously
         platform.scheduler().async(() -> {
+            boolean answered = false;
             try {
                 String examples = "";
                 boolean unlocksReducedMode = false;
@@ -319,8 +352,11 @@ public class BuildingAssistant {
                                 situationJson, response,
                                 BuildExperience.Outcome.FAILED, provider));
                     }
-                    platform.scheduler().sync(() ->
-                            player.message(Colors.RED + "Failed to generate build plan. Try a different description."));
+                    platform.scheduler().sync(() -> {
+                        if (!planning.remove(player.id(), request)) return;
+                        player.message(Colors.RED + "Failed to generate build plan. Try a different description.");
+                    });
+                    answered = true;
                     return;
                 }
 
@@ -335,6 +371,7 @@ public class BuildingAssistant {
                 final List<BlockPlacement> finalPlacements = placements;
                 final String finalResponse = response;
                 platform.scheduler().sync(() -> {
+                    if (!planning.remove(player.id(), request)) return;   // cancelled while it was being planned
                     Runnable build = () -> {
                         BuildState state = executeBuild(player, world, description, finalPlacements, true);
                         if (state != null) {
@@ -349,13 +386,50 @@ public class BuildingAssistant {
                     if (previewSeconds > 0) preview(player, world, finalPlacements, build);
                     else build.run();
                 });
+                answered = true;
 
             } catch (Exception e) {
                 log.warn("Build generation failed: " + e.getMessage());
-                platform.scheduler().sync(() ->
-                        player.message(Colors.RED + "AI build generation failed: " + e.getMessage()));
+                platform.scheduler().sync(() -> {
+                    if (!planning.remove(player.id(), request)) return;
+                    player.message(Colors.RED + "AI build generation failed: " + e.getMessage());
+                });
+                answered = true;
+            } finally {
+                // Nothing else will clear it, and it would block every later build.
+                if (!answered) planning.remove(player.id(), request);
             }
         });
+    }
+
+    /** One job at a time for each player; true (and said) when a build or an undo is still going. */
+    private boolean refuseSecondBuild(Owner player) {
+        if (undo.refuseWhileRunning(player)) return true;
+        if (!activeBuilds.containsKey(player.id())) return false;
+        player.message(Colors.RED + "You already have an active build!");
+        player.message(Colors.GRAY + "Use /jarvis build cancel to stop it first.");
+        return true;
+    }
+
+    /** No undo or redo under a build; true (and said) when there is one. */
+    private boolean refuseUndo(Owner player) {
+        if (activeBuilds.containsKey(player.id())) {
+            player.message(Colors.YELLOW + "Jarvis: One moment, sir — I'm still building. Undo will work once it's done.");
+            player.message(Colors.GRAY + "Use /jarvis build cancel to stop it first.");
+            return true;
+        }
+        // Without a preview the plan builds the moment it arrives, and would be
+        // refused, and so lost, if an undo were still going then.
+        if (previewSeconds <= 0 && planning.containsKey(player.id())) {
+            tellStillPlanning(player);
+            return true;
+        }
+        return false;
+    }
+
+    private void tellStillPlanning(Owner player) {
+        player.message(Colors.YELLOW + "Jarvis: I'm still drawing up your last one, sir.");
+        player.message(Colors.GRAY + "Use /jarvis build cancel to drop it.");
     }
 
     /**
@@ -589,10 +663,14 @@ public class BuildingAssistant {
      * Execute the build with the NPC.
      *
      * @param aiGenerated whether an AI planned this — only those are remembered
-     * @return the live build state, so the caller can attach memory context
+     * @return the live build state, so the caller can attach memory context;
+     *         null when nothing was started
      */
     private BuildState executeBuild(Owner player, World world, String description,
                                     List<BlockPlacement> placements, boolean aiGenerated) {
+        // Every build comes through here, so this is where "one each" is kept.
+        if (refuseSecondBuild(player)) return null;
+
         // Resolve every spec through the registry, on the server thread.
         //
         // A name that exists is not proof of a block: a model asking for
@@ -647,7 +725,7 @@ public class BuildingAssistant {
         // Start build task
         state.task = platform.scheduler().every(1L, 1L, self -> {
             if (!butlers.isSpawned(player) || !player.isOnline()) {
-                cancelBuildInternal(player, "NPC or player unavailable", false);
+                cancelBuildInternal(player, state, "NPC or player unavailable", false);
                 self.cancel();
                 return;
             }
@@ -668,11 +746,17 @@ public class BuildingAssistant {
                         continue;
                     }
 
-                    // Record for undo
-                    state.undo.record(placement.pos, original, placement.state.id());
+                    // A full chest or a written sign holds more than undo can
+                    // bring back, so it stays and the build goes around it.
+                    if (world.holdsData(placement.pos)) {
+                        state.keptBlocks++;
+                        continue;
+                    }
 
-                    // Place the block, keeping states when the plan supplied them.
+                    // Place the block, keeping states when the plan supplied
+                    // them, and record it for undo as it actually came out.
                     world.setBlock(placement.pos, placement.state, false);
+                    state.undo.record(placement.pos, original, world.block(placement.pos));
                     if (connects(placement.state.id())) {
                         state.connectQueue.add(placement.pos);
                     }
@@ -781,7 +865,7 @@ public class BuildingAssistant {
         return id.endsWith("_wall");
     }
 
-    private static boolean connects(String id) {
+    static boolean connects(String id) {
         return isMultipleFacing(id) || isWall(id);
     }
 
@@ -837,6 +921,17 @@ public class BuildingAssistant {
         return world.isSolid(neighbour) && world.isOccluding(neighbour);
     }
 
+    /** Take a build off its player's slot and stop its task. False when it had already ended. */
+    private boolean stop(BuildState state) {
+        if (!activeBuilds.remove(state.playerId, state)) return false;
+        if (state.task != null) state.task.cancel();
+        return true;
+    }
+
+    private static void reportKept(Owner player, BuildState state) {
+        if (state.keptBlocks > 0) player.message(UndoService.keptNotice(state.keptBlocks));
+    }
+
     /**
      * Abort a build that threw part-way through.
      *
@@ -846,13 +941,13 @@ public class BuildingAssistant {
      * teach the memory to produce more like it.
      */
     private void failBuild(Owner player, BuildState state, String reason) {
-        activeBuilds.remove(player.id());
-        if (state.task != null) state.task.cancel();
+        if (!stop(state)) return;
 
         log.warn("Build failed after " + state.placedBlocks + "/" + state.totalBlocks + " blocks: " + reason);
         player.message(Colors.RED + "Jarvis: The design proved unbuildable, sir — "
                 + "I stopped after " + state.placedBlocks + " blocks.");
         if (reason != null) player.message(Colors.GRAY + "  (" + reason + ")");
+        reportKept(player, state);
 
         // Whatever did get placed still needs to be revertible.
         undo.commit(state.undo);
@@ -879,6 +974,11 @@ public class BuildingAssistant {
     /** Tests: a quota with a fake clock. */
     void useQuota(BuildQuota quota) {
         this.quota = quota;
+    }
+
+    /** Tests: the clock previews expire by. */
+    void useClock(java.util.function.LongSupplier clock) {
+        this.clock = clock;
     }
 
     /** The policy and the day's block budget; false (with the reasons said) when the plan may not be built. */
@@ -914,23 +1014,21 @@ public class BuildingAssistant {
         List<Vec3> outline = outlinePoints(box[0], box[1], positions);
 
         PendingBuild pb = new PendingBuild(world, placements, build,
-                System.currentTimeMillis() + previewSeconds * 1000L);
+                clock.getAsLong() + previewSeconds * 1000L);
+        dropPending(player.id());
         pending.put(player.id(), pb);
         pb.outline = platform.scheduler().every(0L, 10L, t -> {
-            if (System.currentTimeMillis() > pb.expiresAt) {
-                if (pending.remove(player.id(), pb)) {
-                    t.cancel();
-                    clearConfirmation(player);
-                    player.message(Colors.GRAY + "Jarvis: The preview ran out; nothing was built.");
-                }
+            if (pending.get(player.id()) != pb) {   // answered or replaced: never outlive the plan
+                t.cancel();
+                return;
+            }
+            if (expired(pb)) {
+                expirePreview(player, pb);
                 return;
             }
             for (Vec3 v : outline) world.particle(v, "end_rod", 1, 0.0);
         });
-        if (confirmations != null) {
-            confirmations.setPending(player.id(), CONFIRM_ACTION, new org.json.JSONObject(),
-                    "build " + placements.size() + " blocks");
-        }
+        awaitConfirmation(player, pb);
         int w = box[1].x() - box[0].x() + 1, h = box[1].y() - box[0].y() + 1, d = box[1].z() - box[0].z() + 1;
         // Plans also clear their insides with air; say how many real blocks go in.
         int solid = 0;
@@ -971,33 +1069,59 @@ public class BuildingAssistant {
 
     /** The player said yes: stop the outline and build. False when nothing was waiting. */
     public boolean confirmPending(Owner player) {
-        PendingBuild pb = pending.remove(player.id());
+        PendingBuild pb = pending.get(player.id());
         if (pb == null) return false;
-        if (pb.outline != null) pb.outline.cancel();
-        clearConfirmation(player);
+        if (expired(pb)) {   // the outline task only looks twice a second
+            expirePreview(player, pb);
+            return true;
+        }
+        if (refuseSecondBuild(player)) {
+            awaitConfirmation(player, pb);   // the plan keeps waiting, and so must its Confirm
+            return true;
+        }
+        dropPending(player.id());
         pb.build.run();
         return true;
     }
 
     /** The player said no: stop the outline and drop the plan. False when nothing was waiting. */
     public boolean cancelPending(Owner player) {
-        PendingBuild pb = pending.remove(player.id());
-        if (pb == null) return false;
-        if (pb.outline != null) pb.outline.cancel();
-        clearConfirmation(player);
+        if (!dropPending(player.id())) return false;
         player.message(Colors.GRAY + "Jarvis: Plan dropped, sir. Nothing was built.");
         return true;
     }
 
-    private void clearConfirmation(Owner player) {
-        if (confirmations != null && CONFIRM_ACTION.equals(confirmations.getPendingAction(player.id()))) {
-            confirmations.clearPending(player.id());
+    private boolean expired(PendingBuild pb) {
+        return clock.getAsLong() > pb.expiresAt;
+    }
+
+    private void expirePreview(Owner player, PendingBuild pb) {
+        if (pending.get(player.id()) != pb) return;
+        dropPending(player.id());
+        player.message(Colors.GRAY + "Jarvis: The preview ran out; nothing was built.");
+    }
+
+    /** Forget a waiting plan, its outline and its confirmation together. False when none waited. */
+    private boolean dropPending(UUID playerId) {
+        PendingBuild pb = pending.remove(playerId);
+        if (pb == null) return false;
+        if (pb.outline != null) pb.outline.cancel();
+        if (confirmations != null && CONFIRM_ACTION.equals(confirmations.getPendingAction(playerId))) {
+            confirmations.clearPending(playerId);
+        }
+        return true;
+    }
+
+    private void awaitConfirmation(Owner player, PendingBuild pb) {
+        if (confirmations != null) {
+            confirmations.setPending(player.id(), CONFIRM_ACTION, new org.json.JSONObject(),
+                    "build " + pb.placements.size() + " blocks");
         }
     }
 
     /** Complete a build. */
     private void completeBuild(Owner player, BuildState state) {
-        activeBuilds.remove(player.id());
+        if (!stop(state)) return;
         // FB-07: only a finished AI build spends the day's budget.
         if (state.aiGenerated && quota != null) {
             int placed = state.placedBlocks;
@@ -1051,6 +1175,7 @@ public class BuildingAssistant {
         player.message(Colors.GREEN + "========================================");
         player.message(Colors.WHITE + "  Blocks placed: " + state.placedBlocks);
         player.message(Colors.WHITE + "  Time: " + duration + " seconds");
+        reportKept(player, state);
         if (undo.isEnabled()) {
             player.message(Colors.GRAY + "  Use /jarvis undo to revert");
         }
@@ -1062,7 +1187,14 @@ public class BuildingAssistant {
     /** Cancel an active build. */
     public void cancelBuild(Owner player) {
         if (cancelPending(player)) return;   // FB-07: a preview waiting for yes
-        cancelBuildInternal(player, "Cancelled by player", true);
+        BuildState state = activeBuilds.get(player.id());
+        if (state != null) {
+            cancelBuildInternal(player, state, "Cancelled by player", true);
+        } else if (planning.remove(player.id()) != null) {
+            player.message(Colors.GRAY + "Jarvis: Plan dropped, sir. Nothing was built.");
+        } else {
+            player.message(Colors.GRAY + "No active build to cancel.");
+        }
     }
 
     /**
@@ -1071,19 +1203,12 @@ public class BuildingAssistant {
      *        says nothing about the quality of the plan, so it must not be
      *        recorded as a negative signal.
      */
-    private void cancelBuildInternal(Owner player, String reason, boolean playerInitiated) {
-        BuildState state = activeBuilds.remove(player.id());
-        if (state == null) {
-            player.message(Colors.GRAY + "No active build to cancel.");
-            return;
-        }
-
-        if (state.task != null) {
-            state.task.cancel();
-        }
+    private void cancelBuildInternal(Owner player, BuildState state, String reason, boolean playerInitiated) {
+        if (!stop(state)) return;
 
         player.message(Colors.YELLOW + "Build cancelled: " + reason);
         player.message(Colors.GRAY + "Placed " + state.placedBlocks + " of " + state.totalBlocks + " blocks.");
+        reportKept(player, state);
 
         // Still allow undo of partial build
         undo.commit(state.undo);
@@ -1107,6 +1232,11 @@ public class BuildingAssistant {
 
     /** Build a simple shape without AI. */
     public void buildSimpleStructure(Owner player, String type, int size) {
+        if (refuseSecondBuild(player)) return;   // before he is summoned for nothing
+        if (planning.containsKey(player.id())) {   // its plan would arrive to find this in its place
+            tellStillPlanning(player);
+            return;
+        }
         if (!butlers.ensurePresent(player)) return;
         World world = platform.world(player.world()).orElse(null);
         if (world == null) return;

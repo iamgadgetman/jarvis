@@ -5,12 +5,14 @@ import com.gadgetman.jarvis.core.platform.Task;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 /**
  * A scheduler the test drives by hand. Nothing runs until {@link #tick} is
  * called; {@code sync} and {@code async} run inline, because there is only
- * one thread and it is the test's.
+ * one thread and it is the test's. A test about overlap or threads sets
+ * {@link #asyncRunner} to hold async work back or run it elsewhere.
  */
 public final class FakeScheduler implements Scheduler {
 
@@ -30,6 +32,9 @@ public final class FakeScheduler implements Scheduler {
         @Override public boolean isCancelled() { return cancelled; }
     }
 
+    /** What {@link #async} hands its work to. */
+    public Executor asyncRunner = Runnable::run;
+
     private long now = 0;
     private final List<Job> jobs = new ArrayList<>();
 
@@ -48,7 +53,7 @@ public final class FakeScheduler implements Scheduler {
     }
 
     @Override public void sync(Runnable body) { body.run(); }
-    @Override public void async(Runnable body) { body.run(); }
+    @Override public void async(Runnable body) { asyncRunner.execute(body); }
     @Override public boolean isServerThread() { return true; }
 
     public long now() {

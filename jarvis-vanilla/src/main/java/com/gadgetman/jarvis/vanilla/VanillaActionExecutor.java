@@ -39,6 +39,16 @@ public final class VanillaActionExecutor implements ActionExecutor {
             // Moving a player needs a yes: a question once teleported the asker to spawn.
             "teleport", "warp");
 
+    /** What the model sometimes writes as the player's name when it means whoever is asking. */
+    private static final Set<String> THE_ASKER = Set.of("me", "myself", "self", "you", "player", "@s", "@p");
+
+    /** The player an action names isn't here. Its message is the reply. */
+    private static final class NotOnlineException extends RuntimeException {
+        NotOnlineException(String name) {
+            super(name + " isn't online.");
+        }
+    }
+
     private final JarvisMod mod;
 
     public VanillaActionExecutor(JarvisMod mod) {
@@ -238,6 +248,8 @@ public final class VanillaActionExecutor implements ActionExecutor {
                 case "request_item"       -> requestItem(p, requester);
                 default                   -> null;
             };
+        } catch (NotOnlineException e) {
+            return e.getMessage();
         } catch (Exception e) {
             mod.platform().log().warn("Action '" + actionType + "' failed: " + e.getMessage());
             return "Action failed: " + e.getMessage();
@@ -283,10 +295,17 @@ public final class VanillaActionExecutor implements ActionExecutor {
         server().getCommands().performPrefixedCommand(server().createCommandSourceStack(), command);
     }
 
-    private ServerPlayer resolve(String name, ServerPlayer fallback) {
-        if (name == null || name.isBlank()) return fallback;
-        ServerPlayer p = server().getPlayerList().getPlayerByName(name);
-        return p != null ? p : fallback;
+    /**
+     * The player an action is for: the asker when none is named. A name nobody
+     * online has stops the action; it must never land on the asker instead.
+     */
+    private ServerPlayer resolve(String name, ServerPlayer asker) {
+        if (name == null || name.isBlank()) return asker;
+        String wanted = name.trim();
+        ServerPlayer p = server().getPlayerList().getPlayerByName(wanted);
+        if (p != null) return p;
+        if (THE_ASKER.contains(wanted.toLowerCase(Locale.ROOT))) return asker;
+        throw new NotOnlineException(wanted);
     }
 
     private String giveItem(JSONObject p, ServerPlayer requester) {

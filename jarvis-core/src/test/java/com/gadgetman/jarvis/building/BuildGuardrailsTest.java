@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -148,5 +149,166 @@ class BuildGuardrailsTest {
         f.core.building().startBuild(p, "a little wall");
         f.tick(20);
         assertEquals(4, f.world.count("minecraft:stone_bricks"));
+    }
+
+    /** Hold planning back so a test decides when, and in what order, plans come home. */
+    private List<Runnable> holdPlans() {
+        List<Runnable> held = new ArrayList<>();
+        f.platform.scheduler().asyncRunner = held::add;
+        return held;
+    }
+
+    @Test
+    @DisplayName("a second request while the first is being planned is refused, so only one plan can arrive")
+    void onePlanAtATime() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");
+        List<Runnable> held = holdPlans();
+        f.core.building().startBuild(p, "a little wall");
+        f.core.building().startBuild(p, "another wall");
+        assertEquals(1, held.size());
+        assertTrue(p.wasTold("still drawing up your last one"), String.join("\n", p.plainMessages()));
+
+        held.get(0).run();
+        assertTrue(f.core.building().hasPending(p));
+    }
+
+    @Test
+    @DisplayName("with previews off, a simple build or an undo waits for the plan, which then builds")
+    void nothingTakesThePlansPlace() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "  guardrails:\n    preview-seconds: 0\n");
+        f.core.building().buildSimpleStructure(p, "floor", 2);
+        f.tick(10);
+        List<Runnable> held = holdPlans();
+        f.core.building().startBuild(p, "a little wall");
+        int plans = held.size();
+
+        f.core.building().buildSimpleStructure(p, "pillar", 4);
+        assertFalse(f.core.building().isBuilding(p));
+        assertTrue(p.wasTold("still drawing up your last one"), String.join("\n", p.plainMessages()));
+        f.core.undo().undo(p, 1);
+        assertFalse(f.core.undo().isRunning(p));
+
+        held.get(plans - 1).run();
+        f.tick(20);
+        assertEquals(5, f.world.count("minecraft:stone_bricks"), "the plan was built");
+        assertEquals(4, f.world.count("minecraft:oak_planks"), "the floor is still there");
+    }
+
+    @Test
+    @DisplayName("with previews on, undo still works while a plan is being drawn up")
+    void undoWhilePlanning() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");
+        f.core.building().buildSimpleStructure(p, "floor", 2);
+        f.tick(10);
+        holdPlans();
+        f.core.building().startBuild(p, "a little wall");
+        f.core.undo().undo(p, 1);
+        f.tick(10);
+        assertEquals(0, f.world.count("minecraft:oak_planks"));
+    }
+
+    @Test
+    @DisplayName("a plan cancelled while it was being drawn up is dropped when it arrives; the newer one is used")
+    void cancelledPlanArrivesLate() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");
+        List<Runnable> held = holdPlans();
+        f.core.building().startBuild(p, "a little wall");
+        say(p, "build", "cancel");
+        assertTrue(p.wasTold("Nothing was built"), String.join("\n", p.plainMessages()));
+        f.core.building().startBuild(p, "another wall");
+        assertEquals(2, held.size());
+        int tasks = f.platform.scheduler().pending();
+
+        held.get(0).run();   // the cancelled one
+        assertFalse(f.core.building().hasPending(p), "nothing to say yes to yet");
+        assertEquals(tasks, f.platform.scheduler().pending(), "and no outline");
+        held.get(1).run();
+        assertTrue(f.core.building().hasPending(p));
+        assertEquals(tasks + 1, f.platform.scheduler().pending(), "one outline");
+
+        say(p, "confirm");
+        f.tick(20);
+        assertEquals(5, f.world.count("minecraft:stone_bricks"));
+        assertEquals(tasks, f.platform.scheduler().pending(), "outline and build are both over");
+        assertEquals(1, f.core.undo().historySize(p));
+    }
+
+    @Test
+    @DisplayName("an expired preview goes, outline and confirmation with it, and a new build can start")
+    void previewExpires() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");
+        long[] now = {0};
+        f.core.building().useClock(() -> now[0]);
+        int tasks = f.platform.scheduler().pending();
+        f.core.building().startBuild(p, "a little wall");
+        assertTrue(f.core.confirmations().hasPending(p.id()));
+
+        now[0] = 20_001;
+        f.tick(20);
+        assertFalse(f.core.building().hasPending(p));
+        assertFalse(f.core.confirmations().hasPending(p.id()));
+        assertEquals(tasks, f.platform.scheduler().pending(), "the outline stopped");
+        assertTrue(p.wasTold("The preview ran out"), String.join("\n", p.plainMessages()));
+
+        f.core.building().startBuild(p, "a little wall");
+        assertTrue(f.core.building().hasPending(p));
+    }
+
+    @Test
+    @DisplayName("yes just after the preview ran out builds nothing")
+    void yesTooLate() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");
+        long[] now = {0};
+        f.core.building().useClock(() -> now[0]);
+        f.core.building().startBuild(p, "a little wall");
+        now[0] = 20_001;   // before the outline task has looked
+        say(p, "confirm");
+        f.tick(20);
+        assertEquals(0, f.world.count("minecraft:stone_bricks"));
+        assertFalse(f.core.building().hasPending(p));
+    }
+
+    @Test
+    @DisplayName("yes while another build is going up keeps the plan waiting, and works once that is done")
+    void yesDuringAnotherBuild() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");
+        f.core.building().startBuild(p, "a little wall");
+        f.core.building().buildSimpleStructure(p, "floor", 2);
+        say(p, "confirm");
+        assertTrue(p.wasTold("already have an active build"), String.join("\n", p.plainMessages()));
+        assertTrue(f.core.building().hasPending(p));
+        f.tick(5);
+        say(p, "confirm");
+        f.tick(10);
+        assertEquals(4, f.world.count("minecraft:oak_planks"));
+        assertEquals(5, f.world.count("minecraft:stone_bricks"));
+    }
+
+    @Test
+    @DisplayName("a preview set to outlast the confirmation timeout can still be confirmed")
+    void previewOutlastsConfirmation() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");
+        f.core.building().startBuild(p, "a little wall");
+        f.core.confirmations().clearPending(p.id());   // what its timeout does
+        say(p, "confirm");
+        f.tick(20);
+        assertEquals(5, f.world.count("minecraft:stone_bricks"));
+    }
+
+    @Test
+    @DisplayName("shutdown stops a waiting outline, and a plan still being drawn up starts nothing")
+    void shutdownDropsPlans() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");
+        int tasks = f.platform.scheduler().pending();
+        f.core.building().startBuild(p, "a little wall");
+        f.core.building().shutdown();
+        assertFalse(f.core.building().hasPending(p));
+        assertEquals(tasks, f.platform.scheduler().pending());
+
+        List<Runnable> held = holdPlans();
+        f.core.building().startBuild(p, "another wall");
+        f.core.building().shutdown();
+        held.get(0).run();
+        assertFalse(f.core.building().hasPending(p));
     }
 }
