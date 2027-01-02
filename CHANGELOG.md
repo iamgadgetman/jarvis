@@ -26,6 +26,11 @@
 - **No building during an undo.** A build or paste started while an undo was
   still going could count blocks as in place just before the undo took them
   away. Jarvis now asks you to wait until the undo is done.
+- **No undo during a build.** `/jarvis undo` while he was still building or
+  pasting took away the job before it, and left holes where the two overlapped.
+  Undo and redo now wait until he is done, or until you cancel the build.
+- **A simple shape no longer costs you an AI plan.** With `preview-seconds: 0`,
+  starting one while a plan was being drawn up could throw the plan away.
 - **One plan at a time for each player.** Two AI requests in quick succession
   could leave an outline drawing forever, or build the wrong plan on "yes".
   `/jarvis build cancel` now also drops a plan still being drawn up.

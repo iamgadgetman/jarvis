@@ -117,6 +117,53 @@ class BuildLifecycleTest {
     }
 
     @Test
+    @DisplayName("undo and redo are refused while a build is going up, so it finishes whole")
+    void noUndoDuringABuild() {
+        f.core.building().buildSimpleStructure(p, "pillar", 3);
+        f.tick(10);
+
+        // A taller one on the same spot counts the first three as in place.
+        f.core.building().buildSimpleStructure(p, "pillar", 6);
+        f.tick(1);
+        assertTrue(f.core.building().isBuilding(p), "part-way");
+        f.core.undo().undo(p, 1);
+        assertFalse(f.core.undo().isRunning(p));
+        assertTrue(p.wasTold("I'm still building"), told());
+        f.tick(10);
+        assertEquals(6, f.world.count(Ids.STONE_BRICKS), "no holes");
+
+        f.core.undo().undo(p, 1);   // and it works again once the build is done
+        f.tick(10);
+        assertEquals(3, f.world.count(Ids.STONE_BRICKS));
+
+        p.pos = p.pos.add(0, 0, 10);
+        f.core.building().buildSimpleStructure(p, "floor", 2);
+        f.tick(1);
+        f.core.undo().redo(p);
+        assertFalse(f.core.undo().isRunning(p), "nor redo");
+
+        f.core.building().cancelBuild(p);   // cancelling frees it too
+        f.core.undo().undo(p, 1);
+        f.tick(10);
+        assertEquals(0, f.world.count(Ids.OAK_PLANKS));
+        assertEquals(3, f.world.count(Ids.STONE_BRICKS));
+    }
+
+    @Test
+    @DisplayName("one player's build doesn't hold up another's undo")
+    void undoDuringSomeoneElsesBuild() {
+        FakeOwner bob = f.summoned("bob");
+        bob.pos = bob.pos.add(0, 0, 10);
+        f.core.building().buildSimpleStructure(bob, "floor", 2);
+        f.tick(10);
+        f.core.building().buildSimpleStructure(p, "pillar", 6);
+        f.core.undo().undo(bob, 1);
+        f.tick(10);
+        assertEquals(0, f.world.count(Ids.OAK_PLANKS));
+        assertEquals(6, f.world.count(Ids.STONE_BRICKS));
+    }
+
+    @Test
     @DisplayName("cancel stops the build, keeps what went up undoable, and frees the slot for the next")
     void cancelThenBuildAgain() {
         f.core.building().buildSimpleStructure(p, "pillar", 6);

@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -52,12 +54,15 @@ public class SchematicLibrary {
     private final LitematicConverter litematicConverter;
     private final SchemReader schemReader;
     private Accelerator accelerator;
+    /** Pastes still placing blocks, counted for each player. */
+    private final Map<UUID, Integer> pasting = new ConcurrentHashMap<>();
 
     public SchematicLibrary(Platform platform, ButlerService butlers, UndoService undo) {
         this.platform = platform;
         this.log = platform.log();
         this.butlers = butlers;
         this.undo = undo;
+        undo.refuseWhen(this::refuseUndo);
         this.schematicFolder = platform.dataDir().resolve("schematics");
         initializeFolder();
         this.litematicConverter = new LitematicConverter(log, platform.scheduler(), schematicFolder, this::scanFolder);
@@ -432,6 +437,17 @@ public class SchematicLibrary {
         });
     }
 
+    /** No undo or redo under a paste; true (and said) when there is one. */
+    private boolean refuseUndo(Owner player) {
+        if (!pasting.containsKey(player.id())) return false;
+        player.message(Colors.YELLOW + "Jarvis: One moment, sir — I'm still pasting. Undo will work once it's done.");
+        return true;
+    }
+
+    private void pasteEnded(Owner player) {
+        pasting.computeIfPresent(player.id(), (id, n) -> n > 1 ? n - 1 : null);
+    }
+
     /** Place schematic blocks in the world. Server thread. */
     private void placeSchematic(Owner player, String name, SchemReader.SchematicData data) {
         World world = platform.world(player.world()).orElse(null);
@@ -456,8 +472,10 @@ public class SchematicLibrary {
         final int[] index = {0};
         final long startTime = System.currentTimeMillis();
 
+        pasting.merge(player.id(), 1, Integer::sum);
         platform.scheduler().every(1L, 1L, self -> {
             if (!player.isOnline()) {
+                pasteEnded(player);
                 undo.commit(record);   // what went down before they left is still undoable
                 self.cancel();
                 return;
@@ -507,6 +525,7 @@ public class SchematicLibrary {
 
             // Check completion
             if (index[0] >= total) {
+                pasteEnded(player);
                 long duration = (System.currentTimeMillis() - startTime) / 1000;
                 player.message("");
                 player.message(Colors.GREEN + "========================================");

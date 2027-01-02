@@ -173,6 +173,41 @@ class BuildGuardrailsTest {
     }
 
     @Test
+    @DisplayName("with previews off, a simple build or an undo waits for the plan, which then builds")
+    void nothingTakesThePlansPlace() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "  guardrails:\n    preview-seconds: 0\n");
+        f.core.building().buildSimpleStructure(p, "floor", 2);
+        f.tick(10);
+        List<Runnable> held = holdPlans();
+        f.core.building().startBuild(p, "a little wall");
+        int plans = held.size();
+
+        f.core.building().buildSimpleStructure(p, "pillar", 4);
+        assertFalse(f.core.building().isBuilding(p));
+        assertTrue(p.wasTold("still drawing up your last one"), String.join("\n", p.plainMessages()));
+        f.core.undo().undo(p, 1);
+        assertFalse(f.core.undo().isRunning(p));
+
+        held.get(plans - 1).run();
+        f.tick(20);
+        assertEquals(5, f.world.count("minecraft:stone_bricks"), "the plan was built");
+        assertEquals(4, f.world.count("minecraft:oak_planks"), "the floor is still there");
+    }
+
+    @Test
+    @DisplayName("with previews on, undo still works while a plan is being drawn up")
+    void undoWhilePlanning() throws IOException {
+        FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");
+        f.core.building().buildSimpleStructure(p, "floor", 2);
+        f.tick(10);
+        holdPlans();
+        f.core.building().startBuild(p, "a little wall");
+        f.core.undo().undo(p, 1);
+        f.tick(10);
+        assertEquals(0, f.world.count("minecraft:oak_planks"));
+    }
+
+    @Test
     @DisplayName("a plan cancelled while it was being drawn up is dropped when it arrives; the newer one is used")
     void cancelledPlanArrivesLate() throws IOException {
         FakeOwner p = withPlan(plan("minecraft:stone_bricks", 5), "");

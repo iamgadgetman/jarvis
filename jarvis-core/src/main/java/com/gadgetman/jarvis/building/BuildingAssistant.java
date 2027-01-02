@@ -122,6 +122,7 @@ public class BuildingAssistant {
         this.database = database;
         this.progression = progression;
         this.undo = undo;
+        undo.refuseWhen(this::refuseUndo);
         loadConfig();
         this.quota = database == null ? null
                 : new BuildQuota(platform, database, System::currentTimeMillis, java.time.ZoneId.systemDefault());
@@ -408,6 +409,22 @@ public class BuildingAssistant {
         player.message(Colors.RED + "You already have an active build!");
         player.message(Colors.GRAY + "Use /jarvis build cancel to stop it first.");
         return true;
+    }
+
+    /** No undo or redo under a build; true (and said) when there is one. */
+    private boolean refuseUndo(Owner player) {
+        if (activeBuilds.containsKey(player.id())) {
+            player.message(Colors.YELLOW + "Jarvis: One moment, sir — I'm still building. Undo will work once it's done.");
+            player.message(Colors.GRAY + "Use /jarvis build cancel to stop it first.");
+            return true;
+        }
+        // Without a preview the plan builds the moment it arrives, and would be
+        // refused, and so lost, if an undo were still going then.
+        if (previewSeconds <= 0 && planning.containsKey(player.id())) {
+            tellStillPlanning(player);
+            return true;
+        }
+        return false;
     }
 
     private void tellStillPlanning(Owner player) {
@@ -1216,6 +1233,10 @@ public class BuildingAssistant {
     /** Build a simple shape without AI. */
     public void buildSimpleStructure(Owner player, String type, int size) {
         if (refuseSecondBuild(player)) return;   // before he is summoned for nothing
+        if (planning.containsKey(player.id())) {   // its plan would arrive to find this in its place
+            tellStillPlanning(player);
+            return;
+        }
         if (!butlers.ensurePresent(player)) return;
         World world = platform.world(player.world()).orElse(null);
         if (world == null) return;

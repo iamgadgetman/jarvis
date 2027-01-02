@@ -37,7 +37,9 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -253,6 +255,7 @@ public class UndoService {
     private final Map<UUID, List<Batch>> redoable = new ConcurrentHashMap<>();
     private final Map<UUID, List<List<Change>>> redoChanges = new ConcurrentHashMap<>();
     private final Map<UUID, Task> running = new ConcurrentHashMap<>();
+    private final List<Predicate<Owner>> refusals = new CopyOnWriteArrayList<>();
 
     /** Database writes, run in the order they were made. */
     private final Queue<Runnable> writes = new ConcurrentLinkedQueue<>();
@@ -289,6 +292,23 @@ public class UndoService {
 
     public boolean isEnabled() {
         return enabled;
+    }
+
+    /**
+     * Ask {@code busy} before every undo and redo. It answers true, having told
+     * the player why, while a job of theirs is still placing blocks. The newest
+     * job in the history is then the one before it, and taking that away would
+     * pull out blocks the running job counted as already in place.
+     */
+    public void refuseWhen(Predicate<Owner> busy) {
+        refusals.add(busy);
+    }
+
+    private boolean refused(Owner owner) {
+        for (Predicate<Owner> busy : refusals) {
+            if (busy.test(owner)) return true;
+        }
+        return false;
     }
 
     // ==================== RECORDING ====================
@@ -356,6 +376,7 @@ public class UndoService {
             owner.message(Colors.YELLOW + "Jarvis: One moment, sir — I'm still putting the last lot back.");
             return;
         }
+        if (refused(owner)) return;
         Deque<Batch> h = history.get(owner.id());
         if (h == null || h.isEmpty()) {
             owner.message(Colors.GRAY + "No builds to undo.");
@@ -463,6 +484,7 @@ public class UndoService {
             owner.message(Colors.YELLOW + "Jarvis: One moment, sir — I'm still at the last one.");
             return;
         }
+        if (refused(owner)) return;
         List<Batch> batches = redoable.remove(owner.id());
         List<List<Change>> changes = redoChanges.remove(owner.id());
         if (batches == null || changes == null) {

@@ -115,7 +115,9 @@ shapes, and schematic pastes, including WorldEdit's on Paper. Each job comes
 back exactly as it was before — the grass and flowers a paste replaced, and
 stairs and logs facing the way they faced. A large undo goes back a few blocks
 per tick, as the build did, and ends with a count: "Restored 1,240 blocks." He
-won't start another build for you until it is done.
+won't start another build for you until it is done. It works the other way round
+too: while he is building or pasting for you, undo and redo wait until he has
+finished, or until `/jarvis build cancel` stops the build.
 
 - **Your changes are kept.** A block someone changed after he placed it is left
   alone and counted: "Skipped 1 changed since." Turning a stair or opening a
