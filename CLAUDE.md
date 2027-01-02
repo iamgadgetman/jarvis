@@ -20,7 +20,8 @@ chooses *what* to do; deterministic Java does it. Owner: Gadget (iamgadgetman).
   and every feature block except FB-06. 0.18.1 added FB-06, native tool calling
   (`ai.tools`), and dimension-id fixes for clear/summon.
 - Every feature block in `docs/dev/feature-blocks/` is `tested`; nothing is queued. New
-  work starts as FB-17.
+  work starts as FB-20 (FB-17 to FB-19 are fixes already on `main`; 0.18.2's
+  reliable-fighter blocks are FB-20 to FB-27, see `RUN-0.18.2.md`).
 
 ## Build and test
 

@@ -166,7 +166,7 @@ The owner picked: 0.18.2 = A with C as its last resort; 0.19.0 = B.
   bodyguard anchor-keeping, chasing a target, and the rescue call (4). The
   existing follow watchdog is folded into it, not duplicated. Mining, farming,
   lighting and deposit trips are out of scope for 0.18.2 (designer's call, to
-  keep FB-19 sized; they can adopt it later).
+  keep FB-22 sized; they can adopt it later).
 - The last step depends on the goal (designer's call): following, come here,
   bodyguard and rescue teleport beside the owner; sentry and patrol teleport
   to their post or waypoint; chasing a mob drops that target instead of
@@ -311,21 +311,23 @@ with a comment, as `CLAUDE.md` requires:
 
 ## How the work is cut (feature blocks)
 
-New blocks FB-17 to FB-24 in `docs/dev/feature-blocks/`, one spec file each
+FB-17 to FB-19 are already used by other 0.18.2 fixes on `main` (voice chat
+optional on Paper, offline-player and full-inventory fixes, build and undo
+safety). New blocks FB-20 to FB-27 in `docs/dev/feature-blocks/`, one spec file each
 in the existing format (Audit first, Files, Unit tests, Config, In-game test):
 
 | Block | What | Depends on |
 |---|---|---|
-| FB-17 | Combat test harness (section 8 fakes and the scenarios that pass today) | — |
-| FB-18 | Never hurts the owner (1) | FB-17 |
-| FB-19 | Movement watchdog (2) | FB-17 |
-| FB-20 | Fights around the owner, follow guards, creepers (3) | FB-19 |
-| FB-21 | Calling for help (4) | FB-20 |
-| FB-22 | Level-10 power and taunt (5) | FB-20 |
-| FB-23 | Water (6) | FB-19 |
-| FB-24 | Diagnostics (7) | FB-19 |
+| FB-20 | Combat test harness (section 8 fakes and the scenarios that pass today) | — |
+| FB-21 | Never hurts the owner (1) | FB-20 |
+| FB-22 | Movement watchdog (2) | FB-20 |
+| FB-23 | Fights around the owner, follow guards, creepers (3) | FB-22 |
+| FB-24 | Calling for help (4) | FB-23 |
+| FB-25 | Level-10 power and taunt (5) | FB-23 |
+| FB-26 | Water (6) | FB-22 |
+| FB-27 | Diagnostics (7) | FB-22 |
 
-Each block adds its own scenarios to FB-17's harness.
+Each block adds its own scenarios to FB-20's harness.
 
 ## How it gets built (owner's workflow)
 
@@ -335,8 +337,8 @@ Each block adds its own scenarios to FB-17's harness.
   specs but does not build the Paper jar.
 - Runs need minimal interaction. My call: one integration branch
   `release/0.18.2` off `main`. Blocks run in order on it, each committed with
-  its id first (`FB-19: movement watchdog`). This replaces "one block, one
-  branch" for this release, because blocks FB-20 to FB-24 depend on earlier
+  its id first (`FB-22: movement watchdog`). This replaces "one block, one
+  branch" for this release, because blocks FB-23 to FB-27 depend on earlier
   ones and the owner tests the batch in game, not each block. Commits stay
   local until the owner says push.
 - A project permissions file (`.claude/settings.json`, committed, no secrets)

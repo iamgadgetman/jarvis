@@ -8,7 +8,7 @@ cut into blocks that one Claude Code agent can finish, one unit test suite can c
 and one in-game session can verify.
 
 0.18.0 and 0.18.1 are out, and every block below is `tested`. Branch new blocks
-(FB-17 on) off `main`. Commits stay local until the owner says push.
+(FB-20 on; FB-17 to FB-19 are taken by fixes already on `main`) off `main`. Commits stay local until the owner says push.
 
 ## The blocks
 

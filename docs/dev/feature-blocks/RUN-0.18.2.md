@@ -1,4 +1,4 @@
-# Running the 0.18.2 build (FB-17 to FB-24)
+# Running the 0.18.2 build (FB-20 to FB-27)
 
 This is the driver for one unattended Claude Code session on the owner's build
 machine. The design it builds is
@@ -14,7 +14,8 @@ design disagree, the design wins on *what* to build and this file wins on
 - Commits are local. Never `git push`. Stage named paths only, never
   `git add -A` or `git add .`.
 - Never bump the version in `pom.xml` or the Gradle files. Changelog lines go
-  under a new `## v0.18.2 (unreleased)` heading at the top of `CHANGELOG.md`.
+  under the existing `## v0.18.2 (unreleased)` heading at the top of
+  `CHANGELOG.md`, below the FB-17 to FB-19 fixes already there.
 - Never deploy to the live server and never run `amp_restart.py`. The owner
   does that after the run.
 - Nothing private in the repo: no hostnames, IPs, tokens or player data.
@@ -46,14 +47,14 @@ From the design's section "How the work is cut", write eight spec files in
 `docs/dev/feature-blocks/`, in the same format as `FB-16-orphan-npcs.md`
 (Problem, Change, Audit first, Files, Tests, Config, In-game test, Results):
 
-- `FB-17-combat-harness.md`: design section 8
-- `FB-18-no-friendly-fire.md`: section 1
-- `FB-19-move-watchdog.md`: section 2
-- `FB-20-fight-around-owner.md`: section 3
-- `FB-21-call-for-help.md`: section 4
-- `FB-22-rank-power-taunt.md`: section 5
-- `FB-23-water.md`: section 6
-- `FB-24-diagnostics.md`: section 7
+- `FB-20-combat-harness.md`: design section 8
+- `FB-21-no-friendly-fire.md`: section 1
+- `FB-22-move-watchdog.md`: section 2
+- `FB-23-fight-around-owner.md`: section 3
+- `FB-24-call-for-help.md`: section 4
+- `FB-25-rank-power-taunt.md`: section 5
+- `FB-26-water.md`: section 6
+- `FB-27-diagnostics.md`: section 7
 
 Each spec: the header line gives lane, size, branch `release/0.18.2`, and
 depends-on from the design's table. "Tests" names the scenario tests from
@@ -63,11 +64,11 @@ the design's "In-game acceptance". Leave "Results" empty.
 Add the eight rows to the table in `docs/dev/feature-blocks/README.md` with
 status `planned`, and a Lane H line (`npc/Defender`, `npc/combat/`,
 `npc/ButlerService` movement, `jarvis-paper` combat listeners) for them.
-Commit: `0.18.2 run: specs for FB-17 to FB-24`.
+Commit: `0.18.2 run: specs for FB-20 to FB-27`.
 
 ## Phase 2: build the blocks (in order)
 
-FB-17, FB-18, FB-19, FB-20, FB-21, FB-22, FB-23, FB-24.
+FB-20, FB-21, FB-22, FB-23, FB-24, FB-25, FB-26, FB-27.
 
 For each block, run the `/feature-block FB-NN` loop (test-engineer, then
 feature-implementer, then code-reviewer), with these changes for this run:
