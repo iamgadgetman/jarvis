@@ -88,6 +88,15 @@ public interface World {
 
     Optional<Container> container(BlockPos pos);
 
+    /**
+     * True when the block here carries something a {@link BlockState} cannot
+     * describe and replacing it would destroy: items in a chest, text on a
+     * sign, a banner's pattern, a spawner. False for plain blocks, and for a
+     * chest or sign that is still as blank as when it was placed. When an
+     * adapter cannot tell, it answers true.
+     */
+    boolean holdsData(BlockPos pos);
+
     List<Entity> nearby(Vec3 center, double radius);
 
     /** Entities inside a box of these half-extents, the way the game's own query works. */

@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -105,6 +106,52 @@ class SchematicLibraryTest {
         assertEquals(stairs, f.world.block(at.offset(0, 1, 0)));
         assertTrue(f.world.block(at.offset(1, 1, 0)).isAir());
         assertTrue(p.wasTold("Restored 4 blocks."), String.join("\n", p.plainMessages()));
+    }
+
+    @Test
+    @DisplayName("a paste is refused while an undo is still taking blocks away")
+    void noPasteDuringAnUndo() throws IOException {
+        writeHut("barn");
+        f.core.schematics().scanFolder();
+        f.core.schematics().pasteSchematic(p, "barn");
+        f.tick(5);
+        f.core.undo().undo(p, 1);
+        assertTrue(f.core.undo().isRunning(p));
+
+        f.core.schematics().pasteSchematic(p, "barn");
+        assertTrue(p.wasTold("still putting the last lot back"), String.join("\n", p.plainMessages()));
+        f.tick(5);
+        assertTrue(f.world.block(p.pos.block()).isAir(), "only the undo ran");
+
+        f.core.schematics().pasteSchematic(p, "barn");
+        f.tick(5);
+        assertEquals(Ids.STONE_BRICKS, f.world.block(p.pos.block()).id());
+    }
+
+    @Test
+    @DisplayName("undo is refused while a paste is still going down, and works after it, even one cut short")
+    void noUndoDuringAPaste() throws IOException {
+        f.platform.config().set("build.blocks-per-tick", 1);
+        writeHut("barn");
+        f.core.schematics().scanFolder();
+        f.core.schematics().pasteSchematic(p, "barn");
+        f.tick(5);
+        f.core.schematics().pasteSchematic(p, "barn");
+        f.tick(1);
+        f.core.undo().undo(p, 1);
+        assertFalse(f.core.undo().isRunning(p));
+        assertTrue(p.wasTold("I'm still pasting"), String.join("\n", p.plainMessages()));
+        f.tick(10);
+        assertEquals(Ids.STONE_BRICKS, f.world.block(p.pos.block()).id());
+
+        f.core.schematics().pasteSchematic(p, "barn");
+        f.tick(1);
+        p.online = false;
+        f.tick(1);
+        p.online = true;
+        f.core.undo().undo(p, 1);
+        f.tick(10);
+        assertTrue(f.world.block(p.pos.block()).isAir(), "the undo ran");
     }
 
     @Test

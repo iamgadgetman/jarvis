@@ -1272,6 +1272,8 @@ public class CommandService implements CommandSink {
     private void handleConfirm(Owner player) {
         ConfirmationManager cm = core.confirmations();
         if (!cm.hasPending(player.id())) {
+            // A preview can be set to outlast confirmation-timeout-seconds.
+            if (core.building() != null && core.building().confirmPending(player)) return;
             player.message(Colors.YELLOW + "Jarvis: No pending action, or it timed out.");
             return;
         }

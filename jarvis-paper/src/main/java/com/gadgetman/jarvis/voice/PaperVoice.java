@@ -8,7 +8,6 @@ import com.gadgetman.jarvis.core.text.Colors;
 import com.gadgetman.jarvis.voice.svc.SvcVoicePlugin;
 import com.gadgetman.jarvis.voice.VoiceStatus;
 import com.gadgetman.jarvis.voice.svc.VoiceHost;
-import de.maxhenkel.voicechat.api.BukkitVoicechatService;
 import net.citizensnpcs.api.npc.NPC;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Entity;
@@ -21,11 +20,14 @@ import java.util.Optional;
  * Voice Chat's Bukkit service and answers its two questions about the
  * world, where the butler's body is (the Citizens NPC's entity) and which
  * world the owner is in.
+ *
+ * <p>Simple Voice Chat is optional and this class is created either way, so
+ * everything that needs its API is in {@link VoiceChatLink}.
  */
 public final class PaperVoice implements VoiceHost {
 
     private final Jarvis plugin;
-    private SvcVoicePlugin svc;
+    private VoiceChatLink link;
 
     public PaperVoice(Jarvis plugin) {
         this.plugin = plugin;
@@ -37,7 +39,7 @@ public final class PaperVoice implements VoiceHost {
      * @return true if registered; false when the plugin is absent or voice is off
      */
     public boolean register() {
-        if (svc != null) return true;                       // registered on an earlier call
+        if (link != null) return true;                      // registered on an earlier call
         if (!plugin.getCoreConfig().getBoolean("voice.enabled", false)) {
             // Not registered with voice chat while off; turning it on from
             // the menu or the console calls back here and registers then.
@@ -56,19 +58,16 @@ public final class PaperVoice implements VoiceHost {
                     + "is not installed; Jarvis will not hear you.");
             return false;
         }
-        BukkitVoicechatService service = Bukkit.getServicesManager().load(BukkitVoicechatService.class);
-        if (service == null) {
+        link = VoiceChatLink.open(this);
+        if (link == null) {
             plugin.getLogger().warning("Simple Voice Chat is present but offered no API service.");
             return false;
         }
-        svc = new SvcVoicePlugin(() -> this);
-        service.registerPlugin(svc);
-        svc.refresh();
         return true;
     }
 
     public void shutdown() {
-        if (svc != null) svc.detach();
+        if (link != null) link.close();
     }
 
     @Override

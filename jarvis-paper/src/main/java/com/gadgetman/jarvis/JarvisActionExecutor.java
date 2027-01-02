@@ -46,6 +46,20 @@ public class JarvisActionExecutor implements ActionExecutor {
             "teleport", "warp"
     );
 
+    /** The most one give_item hands out, in stacks. The same ceiling as vanilla's /give. */
+    private static final int MAX_GIVE_STACKS = 100;
+
+    /** What the model sometimes writes as the player's name when it means whoever is asking. */
+    private static final java.util.Set<String> THE_ASKER = java.util.Set.of(
+            "me", "myself", "self", "you", "player", "@s", "@p");
+
+    /** The player an action names isn't here. Its message is the reply. */
+    private static final class NotOnlineException extends RuntimeException {
+        NotOnlineException(String name) {
+            super(name + " isn't online.");
+        }
+    }
+
     public JarvisActionExecutor(Jarvis plugin) {
         this.plugin = plugin;
     }
@@ -110,6 +124,8 @@ public class JarvisActionExecutor implements ActionExecutor {
                 case "request_item"      -> executeRequestItem(params, requester);
                 default                  -> null;
             };
+        } catch (NotOnlineException e) {
+            return e.getMessage();
         } catch (Exception e) {
             plugin.getLogger().warning("Action '" + actionType + "' failed: " + e.getMessage());
             return "Action failed: " + e.getMessage();
@@ -167,8 +183,19 @@ public class JarvisActionExecutor implements ActionExecutor {
         Material mat = Material.matchMaterial(itemName);
         if (mat == null) return "Unknown item: " + itemName;
 
-        target.getInventory().addItem(new ItemStack(mat, amount));
-        return "Gave " + amount + "x " + mat.name().toLowerCase() + " to " + target.getName() + ".";
+        int stackSize = Math.max(1, mat.getMaxStackSize());
+        amount = Math.min(amount, MAX_GIVE_STACKS * stackSize);
+
+        int left = 0;
+        for (ItemStack rest : target.getInventory().addItem(new ItemStack(mat, amount)).values()) {
+            left += rest.getAmount();
+        }
+        // Dropped a normal stack at a time: an item entity holding thousands can't be saved.
+        for (int n = left; n > 0; n -= stackSize) {
+            target.getWorld().dropItemNaturally(target.getLocation(), new ItemStack(mat, Math.min(n, stackSize)));
+        }
+        return "Gave " + amount + "x " + mat.name().toLowerCase() + " to " + target.getName() + "."
+                + (left > 0 ? " " + left + " didn't fit and are on the ground." : "");
     }
 
     private String executeEnchant(JSONObject p, Player requester) {
@@ -509,9 +536,16 @@ public class JarvisActionExecutor implements ActionExecutor {
 
     // ─────────────────────────────────────────────────────────────────────────
 
-    private Player resolvePlayer(String name, Player fallback) {
-        if (name == null || name.isBlank()) return fallback;
-        Player p = Bukkit.getPlayerExact(name);
-        return p != null ? p : fallback;
+    /**
+     * The player an action is for: the asker when none is named. A name nobody
+     * online has stops the action; it must never land on the asker instead.
+     */
+    private Player resolvePlayer(String name, Player asker) {
+        if (name == null || name.isBlank()) return asker;
+        String wanted = name.trim();
+        Player p = Bukkit.getPlayerExact(wanted);
+        if (p != null) return p;
+        if (THE_ASKER.contains(wanted.toLowerCase(java.util.Locale.ROOT))) return asker;
+        throw new NotOnlineException(wanted);
     }
 }

@@ -15,6 +15,11 @@
     <name>Jarvis Paper</name>
     <description>The Paper / Purpur plugin: jarvis-core plus the Bukkit and Citizens adapter</description>
 
+    <properties>
+        <paper.junit.version>6.1.3</paper.junit.version>
+        <mockbukkit.version>4.117.0</mockbukkit.version>
+    </properties>
+
     <repositories>
         <repository>
             <id>purpur</id>
@@ -43,15 +48,27 @@
         </dependency>
 
         <!--
-            Tests. The combat doctrine is a pure function of its situation and
-            was written that way on purpose, so the whole archery decision
-            table can be exercised without a server, a world, or a mock. That
-            is the only thing under test here. Anything needing a live Bukkit
-            registry is verified by deploying it, not by pretending.
+            Tests. MockBukkit runs the Bukkit adapter against an in-memory
+            server: items, events, menus, the scheduler, admin actions. It is
+            a re-implementation, not Paper, so these tests add to the in-game
+            check and never replace it. Citizens, WorldEdit, voice and real
+            vanilla commands are still verified by deploying.
+
+            MockBukkit 4 needs JUnit 6, so this module overrides the parent's
+            JUnit 5. Its artifact must match the Minecraft version in
+            server.api.version; move the two together. Needs JDK 25, like the
+            server API itself. Nothing here is shaded into the plugin jar.
         -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
+            <version>${paper.junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.mockbukkit.mockbukkit</groupId>
+            <artifactId>mockbukkit-v26.2</artifactId>
+            <version>${mockbukkit.version}</version>
             <scope>test</scope>
         </dependency>
 
@@ -123,6 +140,22 @@
             </resource>
         </resources>
         <plugins>
+            <!-- Compile the tests in a separate javac. In-process, plugin 3.11.0
+                 crashes with a ConcurrentModificationException while listing
+                 the warnings Java 25 class files cause under release 17, which
+                 fails the build and hides any real error. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>default-testCompile</id>
+                        <configuration>
+                            <fork>true</fork>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- The Simple Voice Chat plugin is one class for every platform;
                  it lives in jarvis-voice, a directory of sources the mods
                  compile in too. -->
